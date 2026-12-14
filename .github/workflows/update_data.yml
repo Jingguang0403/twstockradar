@@ -34,6 +34,8 @@ jobs:
           pip install requests urllib3
 
       - name: Fetch official TWSE/TPEx/TAIFEX data
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: python fetch_data.py
 
       - name: Commit and push updated data.json
