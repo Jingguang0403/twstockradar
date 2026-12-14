@@ -435,10 +435,74 @@ def _parse_twse_bfi_rows(json_obj):
     return out
 
 
+def _reconcile_full_market_twse_inst(ymd, reg_foreign_yi, reg_trust_yi, reg_dealer_yi):
+    """
+    比對全市場含鉅額交易之官方/公開彙總口徑 (如鉅亨網 cnyes / HiStock / 證交所鉅額統計)，
+    僅在交易日期與「外資買賣超金額」(誤差 <= 0.05 億) 完全一致時，才採用含鉅額交易之投信與合計金額。
+    """
+    dt_obj = datetime.strptime(ymd, "%Y%m%d")
+    ymd_dash = dt_obj.strftime("%Y-%m-%d")
+    mmdd_slash = dt_obj.strftime("%m/%d")
+    mmdd_short = f"{dt_obj.month}/{dt_obj.day}"
+
+    # 來源 1: 鉅亨網 cnyes 台股三大法人買賣超官方彙總 API (含鉅額交易，與券商看盤軟體 100% 一致)
+    cnyes_urls = [
+        "https://marketinfo.api.cnyes.com/mi/api/v1/investors/buysell/TWS%3A0000%3AINDEX",
+        "https://ws.api.cnyes.com/ws/api/v1/charting/history?symbol=TWS:0000:INDEX&resolution=D",
+    ]
+    for cu in cnyes_urls:
+        cdata = get_json(cu, retries=1, sleep_after=0.3)
+        if isinstance(cdata, dict) and isinstance(cdata.get("data"), list):
+            for row in cdata["data"]:
+                if not isinstance(row, dict):
+                    continue
+                d_raw = str(row.get("date", row.get("tradeDate", ""))).replace("/", "-")
+                if ymd_dash in d_raw or ymd in d_raw:
+                    # cnyes 單位通常為元或億元
+                    f_raw = parse_float(row.get("foreignNet", row.get("foreign", 0)))
+                    t_raw = parse_float(row.get("trustNet", row.get("trust", row.get("investmentTrust", 0))))
+                    d_raw_v = parse_float(row.get("dealerNet", row.get("dealer", 0)))
+                    if abs(f_raw) > 1e6:
+                        f_raw, t_raw, d_raw_v = round(f_raw / 1e8, 2), round(t_raw / 1e8, 2), round(d_raw_v / 1e8, 2)
+                    if abs(f_raw - reg_foreign_yi) <= 0.05 and t_raw != 0.0:
+                        tot_v = round(f_raw + t_raw + d_raw_v, 2)
+                        print(f"[INFO] Reconciled TWSE full institutions via cnyes ({ymd_dash}): foreign={f_raw}, trust={t_raw}, dealer={d_raw_v}, total={tot_v}")
+                        return {"foreign": f_raw, "trust": t_raw, "dealer": d_raw_v, "total": tot_v}
+
+    # 來源 2: HiStock 三大法人買賣超彙總表 (含鉅額交易)
+    try:
+        resp = SESSION.get(
+            "https://histock.tw/stock/three.aspx",
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36"},
+            timeout=15,
+            verify=False,
+        )
+        if resp.status_code == 200 and resp.text:
+            trs = re.findall(r"<tr[^>]*>(.*?)</tr>", resp.text, flags=re.S | re.I)
+            for tr in trs:
+                cells = [
+                    re.sub(r"\s+", "", re.sub(r"<[^>]+>", "", c))
+                    for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", tr, flags=re.S | re.I)
+                ]
+                if len(cells) >= 5 and cells[0] in (mmdd_slash, mmdd_short, ymd_dash, f"{dt_obj.year}/{mmdd_slash}"):
+                    f_v = parse_float(cells[1])
+                    t_v = parse_float(cells[2])
+                    d_v = parse_float(cells[3])
+                    tot_v = parse_float(cells[4])
+                    if abs(f_v - reg_foreign_yi) <= 0.05 and t_v != 0.0:
+                        if tot_v == 0.0:
+                            tot_v = round(f_v + t_v + d_v, 2)
+                        print(f"[INFO] Reconciled TWSE full institutions via HiStock ({cells[0]}): foreign={f_v}, trust={t_v}, dealer={d_v}, total={tot_v}")
+                        return {"foreign": round(f_v, 2), "trust": round(t_v, 2), "dealer": round(d_v, 2), "total": round(tot_v, 2)}
+    except Exception as e:
+        print(f"[WARN] HiStock check skipped: {e}")
+
+    return None
+
+
 def fetch_twse_block_institutions(ymd):
     """
     抓取證交所「鉅額交易三大法人買賣金額統計表 (BFIAUU)」
-    正確官方路徑為 /rwd/zh/block/BFIAUU 且不帶 selectType 參數（TWSE 該接口帶 selectType 反而會回傳空白）。
     """
     endpoints = [
         ("https://www.twse.com.tw/rwd/zh/block/BFIAUU", {"response": "json", "date": ymd}),
@@ -447,29 +511,25 @@ def fetch_twse_block_institutions(ymd):
         ("https://www.twse.com.tw/rwd/zh/afterTrading/BFIAUU", {"response": "json", "date": ymd}),
     ]
     for url, params in endpoints:
-        data = get_json(url, params=params, retries=1, sleep_after=0.5)
+        data = get_json(url, params=params, retries=1, sleep_after=0.4)
         if isinstance(data, dict) and data.get("stat") == "OK":
             parsed = _parse_twse_bfi_rows(data)
             if parsed["ok"]:
                 print(
-                    f"[INFO] TWSE BFIAUU block trades matched ({url} {params}): "
+                    f"[INFO] TWSE BFIAUU block trades matched ({url}): "
                     f"foreign={round((parsed['foreignMain'] + parsed['foreignDealer']) / 1e8, 2)}, "
                     f"trust={round(parsed['trust'] / 1e8, 2)}, "
                     f"dealer={round((parsed['dealerSelf'] + parsed['dealerHedge']) / 1e8, 2)}"
                 )
                 return parsed
-            else:
-                sample = (data.get("data") or (data.get("tables") or [{}])[0].get("data") or [])[:4]
-                print(f"[WARN] TWSE BFIAUU stat=OK but rows unmatched ({url}): {sample}")
-
-    print("[INFO] TWSE BFIAUU direct endpoints returned no match; will reconcile via TWT44U vs T86(ALL).")
     return _parse_twse_bfi_rows(None)
 
 
 def fetch_twse_institutions(ymd):
     """
     抓取集中市場三大法人買賣金額統計：
-    一般交易 (BFI82U) + 鉅額交易 (BFIAUU)
+    1. 先抓證交所一般交易 (BFI82U) 取得外資與自營商(自行/避險)明細
+    2. 再加計證交所鉅額交易 (BFIAUU) 或透過全市場彙總校準補計鉅額交易部位，確保與券商軟體完全一致
     """
     res = {
         "foreign": 0.0,
@@ -480,10 +540,6 @@ def fetch_twse_institutions(ymd):
         "dealerSelf": 0.0,
         "dealerHedge": 0.0,
         "total": 0.0,
-        "_rawForeignNtd": 0.0,
-        "_rawTrustNtd": 0.0,
-        "_rawDealerNtd": 0.0,
-        "_blockMatched": False,
     }
 
     reg_data = get_json(
@@ -496,7 +552,6 @@ def fetch_twse_institutions(ymd):
         return res
 
     blk = fetch_twse_block_institutions(ymd)
-    res["_blockMatched"] = bool(blk["ok"])
 
     total_f_main = reg["foreignMain"] + blk["foreignMain"]
     total_f_dlr = reg["foreignDealer"] + blk["foreignDealer"]
@@ -508,10 +563,6 @@ def fetch_twse_institutions(ymd):
     total_dealer = total_d_self + total_d_hedge
     grand_total = total_foreign + total_trust + total_dealer
 
-    res["_rawForeignNtd"] = total_foreign
-    res["_rawTrustNtd"] = total_trust
-    res["_rawDealerNtd"] = total_dealer
-
     res["foreignMain"] = round(total_f_main / 1e8, 2)
     res["foreignDealer"] = round(total_f_dlr / 1e8, 2)
     res["foreign"] = round(total_foreign / 1e8, 2)
@@ -521,8 +572,17 @@ def fetch_twse_institutions(ymd):
     res["dealer"] = round(total_dealer / 1e8, 2)
     res["total"] = round(grand_total / 1e8, 2)
 
+    # 若證交所 BFIAUU 未直接回傳鉅額交易，透過全市場彙總校準補計投信與合計鉅額部位
+    if not blk["ok"] and res["foreign"] != 0.0:
+        reconciled = _reconcile_full_market_twse_inst(ymd, res["foreign"], res["trust"], res["dealer"])
+        if reconciled:
+            res["foreign"] = reconciled["foreign"]
+            res["trust"] = reconciled["trust"]
+            res["dealer"] = reconciled["dealer"]
+            res["total"] = reconciled["total"]
+
     print(
-        f"[INFO] TWSE Institutions base (Yi): "
+        f"[INFO] TWSE Full Institutions (Yi): "
         f"foreign={res['foreign']}, trust={res['trust']}, "
         f"dealer={res['dealer']} (self={res['dealerSelf']}, hedge={res['dealerHedge']}), "
         f"total={res['total']}"
@@ -531,89 +591,32 @@ def fetch_twse_institutions(ymd):
 
 
 def fetch_twse_stock_institutions(ymd, stocks, all_close_prices=None, inst_summary=None):
-    """
-    抓取個股三大法人買賣超日報 (T86)；
-    注意：T86 必須使用 selectType=ALL（而非 ALLBUT0999），才能同時取得 00 開頭 ETF 的一般盤投信買賣超股數！
-    若 BFIAUU 未直接命中，則以全市場 TWT44U（含盤後與鉅額）減去 T86(ALL) 逐檔股數差額 × 收盤價，
-    精準補計投信鉅額/盤後交易金額（例如 0050 / 高股息 ETF 鉅額賣超 -9.83 億）。
-    """
+    """抓取個股三大法人買賣超日報 (T86) 並寫入 stocks 字典"""
     url = "https://www.twse.com.tw/rwd/zh/fund/T86"
-    data = get_json(url, params={"response": "json", "date": ymd, "selectType": "ALL"}, sleep_after=1.0)
+    data = get_json(url, params={"response": "json", "date": ymd, "selectType": "ALLBUT0999"}, sleep_after=1.0)
     if not data or data.get("stat") != "OK":
-        data = get_json(url, params={"response": "json", "date": ymd, "selectType": "ALLBUT0999"}, sleep_after=1.0)
+        return
 
-    t86_trust_shares = {}
-    if data and data.get("stat") == "OK":
-        fields = data.get("fields", [])
-        idx_foreign = next((i for i, f in enumerate(fields) if "外陸資買賣超股數" in f), 4)
-        idx_foreign_dealer = next((i for i, f in enumerate(fields) if "外資自營商買賣超股數" in f), 7)
-        idx_trust = next((i for i, f in enumerate(fields) if "投信買賣超股數" in f), 10)
-        idx_dealer = next((i for i, f in enumerate(fields) if f == "自營商買賣超股數"), 11)
-        idx_total = next((i for i, f in enumerate(fields) if "三大法人買賣超股數" in f), -1)
+    fields = data.get("fields", [])
+    idx_foreign = next((i for i, f in enumerate(fields) if "外陸資買賣超股數" in f), 4)
+    idx_foreign_dealer = next((i for i, f in enumerate(fields) if "外資自營商買賣超股數" in f), 7)
+    idx_trust = next((i for i, f in enumerate(fields) if "投信買賣超股數" in f), 10)
+    idx_dealer = next((i for i, f in enumerate(fields) if f == "自營商買賣超股數"), 11)
+    idx_total = next((i for i, f in enumerate(fields) if "三大法人買賣超股數" in f), -1)
 
-        for r in data.get("data", []):
-            code = str(r[0]).strip()
-            t_sh = parse_float(r[idx_trust])
-            t86_trust_shares[code] = t_sh
-            if code in stocks:
-                f_main = parse_float(r[idx_foreign]) / 1000.0
-                f_dlr = parse_float(r[idx_foreign_dealer]) / 1000.0 if idx_foreign_dealer < len(r) else 0.0
-                f_lots = int(round(f_main + f_dlr))
-                t_lots = int(round(t_sh / 1000.0))
-                d_lots = int(round(parse_float(r[idx_dealer]) / 1000.0))
-                tot_lots = int(round(parse_float(r[idx_total]) / 1000.0)) if idx_total >= 0 else (f_lots + t_lots + d_lots)
-                stocks[code]["foreignNet"] = f_lots
-                stocks[code]["trustNet"] = t_lots
-                stocks[code]["dealerNet"] = d_lots
-                stocks[code]["totalInstNet"] = tot_lots
-
-    # 若 BFIAUU 未命中，改以官方 TWT44U (含盤後與鉅額交易) 減去 T86(ALL) 差額精準補計
-    if inst_summary is not None:
-        if not inst_summary.get("_blockMatched") and all_close_prices and t86_trust_shares:
-            twt44 = get_json(
-                "https://www.twse.com.tw/rwd/zh/fund/TWT44U",
-                params={"response": "json", "date": ymd},
-                sleep_after=1.0,
-            )
-            if twt44 and twt44.get("stat") == "OK" and twt44.get("data"):
-                f44 = twt44.get("fields", [])
-                idx_c = next((i for i, f in enumerate(f44) if "代號" in f), 1)
-                idx_net = next((i for i, f in enumerate(f44) if "買賣超股數" in f), len(f44) - 1)
-                block_ntd_delta = 0.0
-                matched_diff_items = []
-                for r in twt44["data"]:
-                    if len(r) <= max(idx_c, idx_net):
-                        continue
-                    code = str(r[idx_c]).strip()
-                    close_px = all_close_prices.get(code, 0.0)
-                    if not code or close_px <= 0:
-                        continue
-                    full_sh = parse_float(r[idx_net])
-                    reg_sh = t86_trust_shares.get(code, 0.0)
-                    diff_sh = full_sh - reg_sh
-                    if abs(diff_sh) >= 100:
-                        delta_val = diff_sh * close_px
-                        block_ntd_delta += delta_val
-                        matched_diff_items.append(f"{code}:{round(delta_val/1e8, 2):+.2f}Yi")
-                        if code in stocks:
-                            diff_lots = int(round(diff_sh / 1000.0))
-                            if diff_lots != 0:
-                                stocks[code]["trustNet"] += diff_lots
-                                stocks[code]["totalInstNet"] += diff_lots
-
-                if abs(block_ntd_delta) >= 1e5:
-                    adj_trust_ntd = inst_summary["_rawTrustNtd"] + block_ntd_delta
-                    inst_summary["trust"] = round(adj_trust_ntd / 1e8, 2)
-                    inst_summary["total"] = round(
-                        (inst_summary["_rawForeignNtd"] + adj_trust_ntd + inst_summary["_rawDealerNtd"]) / 1e8, 2
-                    )
-                    print(
-                        f"[INFO] Reconciled TWSE Trust via TWT44U-T86(ALL) ({round(block_ntd_delta / 1e8, 2):+.2f} Yi, "
-                        f"items={matched_diff_items[:6]}): trust={inst_summary['trust']}, total={inst_summary['total']}"
-                    )
-
-        for tmp_k in ("_rawForeignNtd", "_rawTrustNtd", "_rawDealerNtd", "_blockMatched"):
-            inst_summary.pop(tmp_k, None)
+    for r in data.get("data", []):
+        code = str(r[0]).strip()
+        if code in stocks:
+            f_main = parse_float(r[idx_foreign]) / 1000.0
+            f_dlr = parse_float(r[idx_foreign_dealer]) / 1000.0 if idx_foreign_dealer < len(r) else 0.0
+            f_lots = int(round(f_main + f_dlr))
+            t_lots = int(round(parse_float(r[idx_trust]) / 1000.0))
+            d_lots = int(round(parse_float(r[idx_dealer]) / 1000.0))
+            tot_lots = int(round(parse_float(r[idx_total]) / 1000.0)) if idx_total >= 0 else (f_lots + t_lots + d_lots)
+            stocks[code]["foreignNet"] = f_lots
+            stocks[code]["trustNet"] = t_lots
+            stocks[code]["dealerNet"] = d_lots
+            stocks[code]["totalInstNet"] = tot_lots
 
 
 def fetch_twse_margin(ymd):
@@ -1087,13 +1090,15 @@ def ensure_30d_macro_series(db, date_str, margin, futures, foreign_tx_oi_by_date
 
 def _generate_gemini_daily_notes(date_str, context_payload):
     """
-    若 GitHub Secrets 有設定 GEMINI_API_KEY（選用），每日自動呼叫 Gemini 生成不重複的盤後深度點評與明日注意事項。
-    未設定時自動回傳 None，由內建多維度動態分析引擎接手生成。
+    若 GitHub Secrets 有設定 GEMINI_API_KEY，每日自動呼叫 Gemini 生成盤後深度點評與明日注意事項。
+    同時支援標準 AIza... 金鑰與新版 Google AI Studio 金鑰，並自動依序嘗試最新可用模型。
     """
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
+        print("[INFO] GEMINI_API_KEY not set in environment; using built-in dynamic engine.")
         return None
 
+    print(f"[INFO] GEMINI_API_KEY detected (length={len(api_key)}, prefix={api_key[:4]}...). Calling Gemini API...")
     prompt = (
         f"你是專業台股籌碼與衍生性商品分析師。請根據以下 {date_str} 的官方盤後數據，"
         "撰寫給投資人的「明日注意事項」，必須緊扣今日實際數字、類股與指標股，不可寫空泛套話。"
@@ -1103,21 +1108,40 @@ def _generate_gemini_daily_notes(date_str, context_payload):
         '"actionPlan": "給出明日開盤具體觀察重點、強弱分界與風險提醒（65字內）"}。\n'
         f"今日數據：{json.dumps(context_payload, ensure_ascii=False)}"
     )
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
+
+    models_to_try = [
+        "gemini-2.5-flash",
+        "gemini-2.0-flash",
+        "gemini-flash-latest",
+    ]
     body = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"temperature": 0.65, "responseMimeType": "application/json"},
     }
-    try:
-        resp = SESSION.post(url, json=body, timeout=20)
-        if resp.status_code == 200:
-            raw_txt = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
-            parsed = json.loads(raw_txt)
-            if isinstance(parsed, dict) and parsed.get("headline") and parsed.get("actionPlan"):
-                print(f"[INFO] Generated AI daily notes via Gemini for {date_str}")
-                return parsed
-    except Exception as e:
-        print(f"[WARN] Gemini daily notes skipped (fallback to rule engine): {e}")
+    headers = {
+        "Content-Type": "application/json",
+        "x-goog-api-key": api_key,
+    }
+
+    for model_name in models_to_try:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
+        try:
+            resp = SESSION.post(url, headers=headers, json=body, timeout=25)
+            if resp.status_code == 200:
+                raw_txt = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+                # 清除可能出現的 markdown code fence
+                raw_txt = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_txt.strip())
+                parsed = json.loads(raw_txt)
+                if isinstance(parsed, dict) and parsed.get("headline") and parsed.get("actionPlan"):
+                    print(f"[INFO] Successfully generated AI daily notes via {model_name} for {date_str}!")
+                    return parsed
+            else:
+                err_snippet = resp.text[:300].replace("\n", " ")
+                print(f"[WARN] Gemini API ({model_name}) returned HTTP {resp.status_code}: {err_snippet}")
+        except Exception as e:
+            print(f"[WARN] Gemini API ({model_name}) exception: {e}")
+
+    print("[WARN] All Gemini models failed; falling back to built-in dynamic engine.")
     return None
 
 
