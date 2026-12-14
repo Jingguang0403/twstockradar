@@ -748,12 +748,36 @@ def fetch_twse_stock_institutions(ymd, stocks, all_close_prices=None, inst_summa
 
     if inst_summary is not None:
         if not inst_summary.get("_fullMarketMatched") and all_close_prices and t86_trust_shares:
-            twt44 = get_json(
+            twt44_headers = {
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                "Accept": "application/json, text/javascript, */*; q=0.01",
+                "Accept-Language": "zh-TW,zh;q=0.9,en;q=0.8",
+                "Referer": "https://www.twse.com.tw/zh/trading/foreign/twt44u.html",
+                "X-Requested-With": "XMLHttpRequest",
+            }
+            twt44 = None
+            f44, r44 = [], []
+            for t44_url in (
                 "https://www.twse.com.tw/rwd/zh/fund/TWT44U",
-                params={"response": "json", "date": ymd},
-                sleep_after=1.0,
-            )
-            f44, r44 = _extract_twse_fields_and_rows(twt44)
+                "https://www.twse.com.tw/fund/TWT44U",
+            ):
+                try:
+                    resp44 = SESSION.get(
+                        t44_url,
+                        params={"response": "json", "date": ymd},
+                        headers=twt44_headers,
+                        timeout=20,
+                        verify=False,
+                    )
+                    if resp44.status_code == 200:
+                        cand44 = resp44.json()
+                        f44, r44 = _extract_twse_fields_and_rows(cand44)
+                        if r44:
+                            twt44 = cand44
+                            break
+                except Exception as e:
+                    print(f"[WARN] TWT44U fetch attempt failed ({t44_url}): {e}")
+                time.sleep(0.5)
             if r44:
                 idx_c = next((i for i, f in enumerate(f44) if "代號" in str(f)), 1)
                 idx_net = next((i for i, f in enumerate(f44) if "買賣超股數" in str(f)), len(f44) - 1)
@@ -954,6 +978,8 @@ def fetch_taifex_data(date_str):
         {"queryStartDate": start_55d, "queryEndDate": slash_date, "commodityId": ""},
     )
     foreign_tx_oi_by_date = {}
+    trust_tx_oi_by_date = {}
+    dealer_tx_oi_by_date = {}
     if len(oi_rows) >= 2:
         for r in oi_rows[1:]:
             if len(r) < 14:
@@ -966,23 +992,29 @@ def fetch_taifex_data(date_str):
                 r_date = r_date_raw
             prod = r[1]
             identity = r[2]
-            day_diff = parse_int(r[7])
+            # r[7] 為當日多空交易口數淨額 (TradingNetVolume)，r[13] 為多空未平倉口數淨額 (OpenInterestNetVolume)
+            trade_net = parse_int(r[7])
             net_oi = parse_int(r[13])
 
-            if prod == "臺股期貨" and "外資" in identity:
-                foreign_tx_oi_by_date[r_date] = net_oi
+            if prod == "臺股期貨":
+                if "外資" in identity:
+                    foreign_tx_oi_by_date[r_date] = net_oi
+                elif "投信" in identity:
+                    trust_tx_oi_by_date[r_date] = net_oi
+                elif "自營商" in identity:
+                    dealer_tx_oi_by_date[r_date] = net_oi
 
             if r_date == date_str:
                 if prod == "臺股期貨":
                     if "外資" in identity:
                         fut_res["foreignTxOI"] = net_oi
-                        fut_res["foreignTxDiff"] = day_diff
+                        fut_res["foreignTxDiff"] = trade_net
                     elif "投信" in identity:
                         fut_res["trustTxOI"] = net_oi
-                        fut_res["trustTxDiff"] = day_diff
+                        fut_res["trustTxDiff"] = trade_net
                     elif "自營商" in identity:
                         fut_res["dealerTxOI"] = net_oi
-                        fut_res["dealerTxDiff"] = day_diff
+                        fut_res["dealerTxDiff"] = trade_net
                 elif prod == "小型臺指期貨":
                     if "外資" in identity:
                         fut_res["foreignMtxOI"] = net_oi
@@ -997,6 +1029,20 @@ def fetch_taifex_data(date_str):
                         fut_res["trustTmfOI"] = net_oi
                     elif "自營商" in identity:
                         fut_res["dealerTmfOI"] = net_oi
+
+        # 以「當日淨未平倉 - 前一交易日淨未平倉」精準計算未平倉單日增減（避免誤用盤中交易口數淨額）
+        prev_tx_dates = sorted(d for d in foreign_tx_oi_by_date if d < date_str)
+        if prev_tx_dates:
+            prev_d = prev_tx_dates[-1]
+            fut_res["foreignTxDiff"] = fut_res["foreignTxOI"] - foreign_tx_oi_by_date[prev_d]
+            if prev_d in trust_tx_oi_by_date:
+                fut_res["trustTxDiff"] = fut_res["trustTxOI"] - trust_tx_oi_by_date[prev_d]
+            if prev_d in dealer_tx_oi_by_date:
+                fut_res["dealerTxDiff"] = fut_res["dealerTxOI"] - dealer_tx_oi_by_date[prev_d]
+            print(
+                f"[INFO] TAIFEX TX OI daily change ({prev_d} -> {date_str}): "
+                f"foreign={fut_res['foreignTxOI']} - ({foreign_tx_oi_by_date[prev_d]}) = {fut_res['foreignTxDiff']:+d}"
+            )
     else:
         oi_data = get_json(
             "https://openapi.taifex.com.tw/v1/MarketDataOfMajorInstitutionalTradersDetailsOfFuturesContractsBytheDate",
@@ -1284,6 +1330,9 @@ def ensure_30d_macro_series(db, date_str, margin, futures, foreign_tx_oi_by_date
                 print(f"[INFO] Backfilled margin for {d_str}: {m_hist['marginBalanceYi']} Yi")
 
     sorted_series = [series_map[d] for d in sorted(series_map.keys())[-35:]]
+    prev_oi_rows = [m for m in sorted_series if m["date"] < date_str and m.get("foreignTxOI", 0) != 0]
+    if prev_oi_rows and futures.get("foreignTxOI", 0) != 0:
+        futures["foreignTxDiff"] = futures["foreignTxOI"] - prev_oi_rows[-1]["foreignTxOI"]
     return sorted_series
 
 
