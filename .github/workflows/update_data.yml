@@ -1,0 +1,49 @@
+name: Daily Taiwan Stock Chip Data Sync
+
+on:
+  schedule:
+    # 台灣時間 (UTC+8) 週一至週五自動排程更新：
+    # 15:30 TST (07:30 UTC) - 集中與櫃買收盤指數、三大法人買賣超
+    - cron: '30 7 * * 1-5'
+    # 16:30 TST (08:30 UTC) - 期交所三大法人未平倉與 Put/Call Ratio
+    - cron: '30 8 * * 1-5'
+    # 21:30 TST (13:30 UTC) - 融資融券餘額完整揭露
+    - cron: '30 13 * * 1-5'
+    # 05:30 TST (21:30 UTC) - 美股收盤與台積電 ADR 更新
+    - cron: '30 21 * * 1-5'
+  workflow_dispatch: # 支援在 GitHub 網頁手動一鍵觸發更新
+
+permissions:
+  contents: write
+
+jobs:
+  update-chip-data:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install requests urllib3
+
+      - name: Fetch official TWSE/TPEx/TAIFEX data
+        run: python fetch_data.py
+
+      - name: Commit and push updated data.json
+        run: |
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+          git add data.json
+          if git diff --staged --quiet; then
+            echo "No changes in data.json"
+          else
+            git commit -m "chore: update market chip data ($(TZ='Asia/Taipei' date +'%Y-%m-%d %H:%M'))"
+            git push
+          fi
