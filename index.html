@@ -303,7 +303,7 @@
           <span class="text-base">📋</span>
           <h2 class="text-base font-bold text-white tracking-wide">明日注意事項</h2>
         </div>
-        <span id="briefBadge" class="text-[11px] text-indigo-300 bg-indigo-500/10 border border-indigo-400/20 px-2 py-0.5 rounded">每日盤後動態解析</span>
+        <span id="briefBadge" class="text-[11px] text-indigo-300 bg-indigo-500/10 border border-indigo-400/20 px-2.5 py-0.5 rounded-full font-medium">每日盤後動態解析</span>
       </div>
 
       <div id="tomorrowBriefBody" class="divide-y divide-white/10 text-xs sm:text-sm text-gray-200 tabular-nums">
@@ -313,6 +313,11 @@
         <div class="py-2.5 leading-relaxed" id="briefLine4">--</div>
         <div class="py-2.5 leading-relaxed" id="briefLine5">--</div>
         <div class="py-2.5 leading-relaxed bg-indigo-500/5 px-2.5 rounded-lg my-1 text-indigo-100" id="briefLine6">--</div>
+      </div>
+
+      <div id="aiAttributionBanner" class="mt-2 px-3 py-1.5 rounded-lg bg-white/[0.03] border border-white/10 text-[11px] text-gray-400 flex flex-wrap items-center justify-between gap-2">
+        <span id="aiAttributionText">⚙️ 目前顯示內建多維度引擎動態解析</span>
+        <span id="aiModelTag" class="text-gray-500"></span>
       </div>
 
       <div class="pt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-gray-500">
@@ -1854,10 +1859,32 @@
       const tx = day.taiex || {};
       const mmdd = (day.date || '').slice(5).replace('-', '/');
 
+      const isAi = Boolean(day.tomorrowBrief && day.tomorrowBrief.aiPowered);
+      const aiModel = (day.tomorrowBrief && day.tomorrowBrief.aiModel) ? day.tomorrowBrief.aiModel : 'Gemini AI';
       const badgeEl = document.getElementById('briefBadge');
       if (badgeEl) {
-        const modeTxt = (day.tomorrowBrief && day.tomorrowBrief.aiPowered) ? '✨ Gemini AI 深度解析' : '每日自動更新';
-        badgeEl.textContent = `${mmdd} ${modeTxt}`;
+        if (isAi) {
+          badgeEl.className = 'text-[11px] text-white bg-gradient-to-r from-indigo-600 to-purple-600 border border-purple-400/50 px-2.5 py-0.5 rounded-full font-semibold shadow-sm shadow-purple-500/30';
+          badgeEl.textContent = `${mmdd} 🤖✨ Gemini AI 分析師已介入撰稿`;
+        } else {
+          badgeEl.className = 'text-[11px] text-gray-300 bg-white/5 border border-white/10 px-2.5 py-0.5 rounded-full';
+          badgeEl.textContent = `${mmdd} ⚙️ 內建引擎自動更新`;
+        }
+      }
+      const attrBanner = document.getElementById('aiAttributionBanner');
+      const attrText = document.getElementById('aiAttributionText');
+      const attrModel = document.getElementById('aiModelTag');
+      if (attrBanner && attrText && attrModel) {
+        if (isAi) {
+          attrBanner.className = 'mt-2 px-3 py-1.5 rounded-lg bg-purple-500/10 border border-purple-400/30 text-[11px] text-purple-200 flex flex-wrap items-center justify-between gap-2';
+          attrText.textContent = '✨ 確認已由 Google Gemini AI 依據今日官方籌碼數據即時撰寫盤後點評與明日操作建議';
+          attrModel.textContent = `模型：${aiModel}`;
+          attrModel.className = 'text-purple-300 font-mono';
+        } else {
+          attrBanner.className = 'mt-2 px-3 py-1.5 rounded-lg bg-white/[0.03] border border-white/10 text-[11px] text-gray-400 flex flex-wrap items-center justify-between gap-2';
+          attrText.textContent = '⚙️ 目前為內建多維度規則引擎生成（若已設定 GEMINI_API_KEY，執行同步後將切換為 Gemini AI 撰稿）';
+          attrModel.textContent = '';
+        }
       }
 
       const b = day.tomorrowBrief || (() => {
