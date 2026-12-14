@@ -1,0 +1,1337 @@
+{
+  "latestDate": "2026-12-14",
+  "updatedAt": "2026-12-14 21:30:00 CST (初始範例資料，執行 GitHub Actions 後將自動更新為每日官方數據)",
+  "dates": [
+    "2026-12-14"
+  ],
+  "globalMarkets": [
+    {
+      "symbol": "^DJI",
+      "name": "道瓊工業指數",
+      "category": "美股",
+      "price": 44120.45,
+      "change": 185.3,
+      "changePct": 0.42,
+      "sparkline": [
+        43820,
+        43910,
+        43880,
+        43935,
+        44120
+      ]
+    },
+    {
+      "symbol": "^IXIC",
+      "name": "那斯達克綜合",
+      "category": "美股",
+      "price": 19842.18,
+      "change": 214.6,
+      "changePct": 1.09,
+      "sparkline": [
+        19480,
+        19540,
+        19610,
+        19627,
+        19842
+      ]
+    },
+    {
+      "symbol": "^GSPC",
+      "name": "S&P 500 指數",
+      "category": "美股",
+      "price": 6068.9,
+      "change": 42.15,
+      "changePct": 0.7,
+      "sparkline": [
+        5995,
+        6012,
+        6020,
+        6026,
+        6068
+      ]
+    },
+    {
+      "symbol": "^SOX",
+      "name": "費城半導體",
+      "category": "美股",
+      "price": 5148.62,
+      "change": 98.4,
+      "changePct": 1.95,
+      "sparkline": [
+        4980,
+        5015,
+        5040,
+        5050,
+        5148
+      ]
+    },
+    {
+      "symbol": "TSM",
+      "name": "台積電 ADR",
+      "category": "ADR",
+      "price": 204.8,
+      "change": 4.35,
+      "changePct": 2.17,
+      "sparkline": [
+        197.2,
+        198.8,
+        199.5,
+        200.45,
+        204.8
+      ]
+    },
+    {
+      "symbol": "^N225",
+      "name": "日經 225",
+      "category": "亞股",
+      "price": 39480.2,
+      "change": 265.1,
+      "changePct": 0.68,
+      "sparkline": [
+        39010,
+        39120,
+        39250,
+        39215,
+        39480
+      ]
+    },
+    {
+      "symbol": "^KS11",
+      "name": "韓國綜合指數",
+      "category": "亞股",
+      "price": 2492.35,
+      "change": 14.8,
+      "changePct": 0.6,
+      "sparkline": [
+        2465,
+        2472,
+        2480,
+        2477,
+        2492
+      ]
+    },
+    {
+      "symbol": "^VIX",
+      "name": "VIX 恐慌指數",
+      "category": "波動率",
+      "price": 13.85,
+      "change": -0.62,
+      "changePct": -4.28,
+      "sparkline": [
+        15.1,
+        14.8,
+        14.6,
+        14.47,
+        13.85
+      ]
+    },
+    {
+      "symbol": "TWD=X",
+      "name": "美元 / 新台幣",
+      "category": "匯率",
+      "price": 32.42,
+      "change": -0.06,
+      "changePct": -0.18,
+      "sparkline": [
+        32.54,
+        32.51,
+        32.49,
+        32.48,
+        32.42
+      ]
+    },
+    {
+      "symbol": "JPY=X",
+      "name": "美元 / 日圓",
+      "category": "匯率",
+      "price": 152.65,
+      "change": 0.35,
+      "changePct": 0.23,
+      "sparkline": [
+        151.8,
+        152.0,
+        152.1,
+        152.3,
+        152.65
+      ]
+    }
+  ],
+  "history": {
+    "2026-12-14": {
+      "date": "2026-12-14",
+      "score": 21,
+      "regime": "順風",
+      "aiSummary": "2026-12-14 加權指數收在 23,246.52 點（+218.40 點 / +0.95%），集中市場成交值 4,152.8 億元。籌碼面上，外資現貨買超 164.8 億元、投信買超 42.3 億元，三大法人合計買超 225.6 億元；期貨方面外資台指期未平倉淨口數為 -28,450 口，選擇權 P/C Ratio 為 118.4%。大盤融資餘額增加 12.45 億元至 3,248.6 億元，盤面資金重心集中於「半導體業」（+1.48%），整體籌碼溫度落於「偏多震盪（+38）」。",
+      "taiex": {
+        "close": 23246.52,
+        "change": 218.4,
+        "changePct": 0.95,
+        "turnoverYi": 4152.8
+      },
+      "tpex": {
+        "close": 261.84,
+        "change": 2.45,
+        "changePct": 0.94,
+        "turnoverYi": 1042.6,
+        "foreign": 18.4,
+        "trust": 9.2,
+        "dealer": 3.1,
+        "instTotal": 30.7
+      },
+      "institutions": {
+        "foreign": 249.07,
+        "trust": -30.66,
+        "dealer": 1.55,
+        "dealerSelf": -3.56,
+        "dealerHedge": 5.1,
+        "total": 219.97
+      },
+      "margin": {
+        "marginBalanceYi": 4196.54,
+        "marginChangeYi": -41.7,
+        "shortBalanceLots": 284120,
+        "shortChangeLots": 3420
+      },
+      "futures": {
+        "txClose": 23265,
+        "txChange": 224,
+        "txChangePct": 0.97,
+        "foreignTxOI": -91932,
+        "foreignTxDiff": 3451,
+        "trustTxOI": 19820,
+        "dealerTxOI": -1420,
+        "foreignMtxOI": -4120,
+        "pcrRatio": 118.4,
+        "trustTxDiff": 420,
+        "dealerTxDiff": -180,
+        "trustMtxOI": 1240,
+        "dealerMtxOI": -890,
+        "foreignTmfOI": -6420,
+        "trustTmfOI": 310,
+        "dealerTmfOI": 1120,
+        "retailMtxRatio": 6.45,
+        "retailTmfRatio": 11.2
+      },
+      "breadth": {
+        "adv": 642,
+        "dec": 298,
+        "unch": 76,
+        "limitUp": 18,
+        "limitDown": 2
+      },
+      "sectors": [
+        {
+          "name": "半導體業",
+          "changePct": 1.48,
+          "turnoverYi": 1420.5,
+          "sharePct": 34.2
+        },
+        {
+          "name": "電腦及週邊",
+          "changePct": 2.15,
+          "turnoverYi": 648.2,
+          "sharePct": 15.6
+        },
+        {
+          "name": "電子零組件",
+          "changePct": 1.92,
+          "turnoverYi": 512.4,
+          "sharePct": 12.3
+        },
+        {
+          "name": "其他電子",
+          "changePct": 1.76,
+          "turnoverYi": 334.8,
+          "sharePct": 8.1
+        },
+        {
+          "name": "通信網路",
+          "changePct": 0.94,
+          "turnoverYi": 218.6,
+          "sharePct": 5.3
+        },
+        {
+          "name": "光電業",
+          "changePct": 0.62,
+          "turnoverYi": 184.0,
+          "sharePct": 4.4
+        },
+        {
+          "name": "金融保險",
+          "changePct": 0.78,
+          "turnoverYi": 168.5,
+          "sharePct": 4.1
+        },
+        {
+          "name": "航運業",
+          "changePct": -1.85,
+          "turnoverYi": 152.3,
+          "sharePct": 3.7
+        },
+        {
+          "name": "電機機械",
+          "changePct": 1.12,
+          "turnoverYi": 119.4,
+          "sharePct": 2.9
+        },
+        {
+          "name": "生技醫療",
+          "changePct": 0.45,
+          "turnoverYi": 86.2,
+          "sharePct": 2.1
+        },
+        {
+          "name": "電子通路",
+          "changePct": 0.88,
+          "turnoverYi": 72.1,
+          "sharePct": 1.7
+        },
+        {
+          "name": "資訊服務",
+          "changePct": 1.34,
+          "turnoverYi": 54.8,
+          "sharePct": 1.3
+        },
+        {
+          "name": "鋼鐵工業",
+          "changePct": -0.92,
+          "turnoverYi": 41.5,
+          "sharePct": 1.0
+        },
+        {
+          "name": "化學工業",
+          "changePct": 0.31,
+          "turnoverYi": 35.6,
+          "sharePct": 0.9
+        },
+        {
+          "name": "建材營造",
+          "changePct": -0.44,
+          "turnoverYi": 31.2,
+          "sharePct": 0.8
+        },
+        {
+          "name": "塑膠工業",
+          "changePct": -1.42,
+          "turnoverYi": 28.9,
+          "sharePct": 0.7
+        },
+        {
+          "name": "綠能環保",
+          "changePct": 0.71,
+          "turnoverYi": 21.4,
+          "sharePct": 0.5
+        },
+        {
+          "name": "汽車工業",
+          "changePct": -0.28,
+          "turnoverYi": 16.8,
+          "sharePct": 0.4
+        },
+        {
+          "name": "觀光餐旅",
+          "changePct": 0.19,
+          "turnoverYi": 14.2,
+          "sharePct": 0.3
+        },
+        {
+          "name": "食品工業",
+          "changePct": 0.12,
+          "turnoverYi": 11.8,
+          "sharePct": 0.3
+        },
+        {
+          "name": "紡織纖維",
+          "changePct": -0.35,
+          "turnoverYi": 9.6,
+          "sharePct": 0.2
+        }
+      ],
+      "intraday": [
+        {
+          "time": "09:00",
+          "price": 23085.4,
+          "vol": 18200
+        },
+        {
+          "time": "09:15",
+          "price": 23142.8,
+          "vol": 42100
+        },
+        {
+          "time": "09:30",
+          "price": 23168.2,
+          "vol": 68400
+        },
+        {
+          "time": "09:45",
+          "price": 23135.0,
+          "vol": 91200
+        },
+        {
+          "time": "10:00",
+          "price": 23154.6,
+          "vol": 114500
+        },
+        {
+          "time": "10:30",
+          "price": 23189.1,
+          "vol": 156800
+        },
+        {
+          "time": "11:00",
+          "price": 23176.4,
+          "vol": 194200
+        },
+        {
+          "time": "11:30",
+          "price": 23198.5,
+          "vol": 228900
+        },
+        {
+          "time": "12:00",
+          "price": 23212.0,
+          "vol": 261400
+        },
+        {
+          "time": "12:30",
+          "price": 23204.3,
+          "vol": 295100
+        },
+        {
+          "time": "13:00",
+          "price": 23228.7,
+          "vol": 338400
+        },
+        {
+          "time": "13:30",
+          "price": 23246.52,
+          "vol": 415280
+        }
+      ],
+      "topGainers": [
+        {
+          "code": "3037",
+          "name": "欣興",
+          "sector": "電子零組件",
+          "close": 162.0,
+          "change": 5.5,
+          "changePct": 3.51,
+          "volumeLots": 28900,
+          "turnoverYi": 46.8,
+          "foreignNet": 5120,
+          "trustNet": 1490,
+          "dealerNet": 280,
+          "totalInstNet": 6890
+        },
+        {
+          "code": "3017",
+          "name": "奇鋐",
+          "sector": "電腦及週邊",
+          "close": 684.0,
+          "change": 22.0,
+          "changePct": 3.32,
+          "volumeLots": 7450,
+          "turnoverYi": 51.0,
+          "foreignNet": 1680,
+          "trustNet": 610,
+          "dealerNet": 140,
+          "totalInstNet": 2430
+        },
+        {
+          "code": "4958",
+          "name": "臻鼎-KY",
+          "sector": "電子零組件",
+          "close": 128.5,
+          "change": 4.0,
+          "changePct": 3.21,
+          "volumeLots": 16400,
+          "turnoverYi": 21.1,
+          "foreignNet": 3210,
+          "trustNet": 640,
+          "dealerNet": 150,
+          "totalInstNet": 4000
+        },
+        {
+          "code": "3231",
+          "name": "緯創",
+          "sector": "電腦及週邊",
+          "close": 118.5,
+          "change": 3.0,
+          "changePct": 2.6,
+          "volumeLots": 42100,
+          "turnoverYi": 49.9,
+          "foreignNet": 8410,
+          "trustNet": 950,
+          "dealerNet": 430,
+          "totalInstNet": 9790
+        },
+        {
+          "code": "2382",
+          "name": "廣達",
+          "sector": "電腦及週邊",
+          "close": 298.0,
+          "change": 6.5,
+          "changePct": 2.23,
+          "volumeLots": 24150,
+          "turnoverYi": 72.0,
+          "foreignNet": 4890,
+          "trustNet": 1220,
+          "dealerNet": 210,
+          "totalInstNet": 6320
+        },
+        {
+          "code": "2308",
+          "name": "台達電",
+          "sector": "電子零組件",
+          "close": 412.0,
+          "change": 9.0,
+          "changePct": 2.23,
+          "volumeLots": 8920,
+          "turnoverYi": 36.8,
+          "foreignNet": 2140,
+          "trustNet": 520,
+          "dealerNet": 110,
+          "totalInstNet": 2770
+        },
+        {
+          "code": "2317",
+          "name": "鴻海",
+          "sector": "其他電子",
+          "close": 214.5,
+          "change": 4.5,
+          "changePct": 2.14,
+          "volumeLots": 58420,
+          "turnoverYi": 125.3,
+          "foreignNet": 11250,
+          "trustNet": 1840,
+          "dealerNet": 610,
+          "totalInstNet": 13700
+        },
+        {
+          "code": "2454",
+          "name": "聯發科",
+          "sector": "半導體業",
+          "close": 1410.0,
+          "change": 25.0,
+          "changePct": 1.81,
+          "volumeLots": 6840,
+          "turnoverYi": 96.4,
+          "foreignNet": 1180,
+          "trustNet": 340,
+          "dealerNet": -95,
+          "totalInstNet": 1425
+        }
+      ],
+      "topLosers": [
+        {
+          "code": "2609",
+          "name": "陽明",
+          "sector": "航運業",
+          "close": 74.2,
+          "change": -1.8,
+          "changePct": -2.37,
+          "volumeLots": 31800,
+          "turnoverYi": 23.6,
+          "foreignNet": -5120,
+          "trustNet": -210,
+          "dealerNet": -340,
+          "totalInstNet": -5670
+        },
+        {
+          "code": "2603",
+          "name": "長榮",
+          "sector": "航運業",
+          "close": 224.0,
+          "change": -4.5,
+          "changePct": -1.97,
+          "volumeLots": 26300,
+          "turnoverYi": 58.9,
+          "foreignNet": -3820,
+          "trustNet": 540,
+          "dealerNet": -410,
+          "totalInstNet": -3690
+        },
+        {
+          "code": "1301",
+          "name": "台塑",
+          "sector": "塑膠工業",
+          "close": 38.4,
+          "change": -0.7,
+          "changePct": -1.79,
+          "volumeLots": 18900,
+          "turnoverYi": 7.3,
+          "foreignNet": -4310,
+          "trustNet": -90,
+          "dealerNet": -140,
+          "totalInstNet": -4540
+        },
+        {
+          "code": "2002",
+          "name": "中鋼",
+          "sector": "鋼鐵工業",
+          "close": 21.35,
+          "change": -0.25,
+          "changePct": -1.16,
+          "volumeLots": 27500,
+          "turnoverYi": 5.9,
+          "foreignNet": -6240,
+          "trustNet": -180,
+          "dealerNet": -210,
+          "totalInstNet": -6630
+        },
+        {
+          "code": "2303",
+          "name": "聯電",
+          "sector": "半導體業",
+          "close": 44.85,
+          "change": -0.35,
+          "changePct": -0.77,
+          "volumeLots": 48200,
+          "turnoverYi": 21.6,
+          "foreignNet": -9450,
+          "trustNet": 1210,
+          "dealerNet": -320,
+          "totalInstNet": -8560
+        },
+        {
+          "code": "2882",
+          "name": "國泰金",
+          "sector": "金融保險",
+          "close": 68.9,
+          "change": 0.5,
+          "changePct": 0.73,
+          "volumeLots": 22100,
+          "turnoverYi": 15.2,
+          "foreignNet": 3190,
+          "trustNet": 780,
+          "dealerNet": 90,
+          "totalInstNet": 4060
+        },
+        {
+          "code": "2881",
+          "name": "富邦金",
+          "sector": "金融保險",
+          "close": 92.4,
+          "change": 0.8,
+          "changePct": 0.87,
+          "volumeLots": 19400,
+          "turnoverYi": 17.9,
+          "foreignNet": 2840,
+          "trustNet": 910,
+          "dealerNet": 120,
+          "totalInstNet": 3870
+        },
+        {
+          "code": "2330",
+          "name": "台積電",
+          "sector": "半導體業",
+          "close": 1085.0,
+          "change": 15.0,
+          "changePct": 1.4,
+          "volumeLots": 34210,
+          "turnoverYi": 371.2,
+          "foreignNet": 6420,
+          "trustNet": 810,
+          "dealerNet": 320,
+          "totalInstNet": 7550
+        }
+      ],
+      "topForeignBuy": [
+        {
+          "code": "2317",
+          "name": "鴻海",
+          "sector": "其他電子",
+          "close": 214.5,
+          "change": 4.5,
+          "changePct": 2.14,
+          "volumeLots": 58420,
+          "turnoverYi": 125.3,
+          "foreignNet": 11250,
+          "trustNet": 1840,
+          "dealerNet": 610,
+          "totalInstNet": 13700
+        },
+        {
+          "code": "3231",
+          "name": "緯創",
+          "sector": "電腦及週邊",
+          "close": 118.5,
+          "change": 3.0,
+          "changePct": 2.6,
+          "volumeLots": 42100,
+          "turnoverYi": 49.9,
+          "foreignNet": 8410,
+          "trustNet": 950,
+          "dealerNet": 430,
+          "totalInstNet": 9790
+        },
+        {
+          "code": "2330",
+          "name": "台積電",
+          "sector": "半導體業",
+          "close": 1085.0,
+          "change": 15.0,
+          "changePct": 1.4,
+          "volumeLots": 34210,
+          "turnoverYi": 371.2,
+          "foreignNet": 6420,
+          "trustNet": 810,
+          "dealerNet": 320,
+          "totalInstNet": 7550
+        },
+        {
+          "code": "3037",
+          "name": "欣興",
+          "sector": "電子零組件",
+          "close": 162.0,
+          "change": 5.5,
+          "changePct": 3.51,
+          "volumeLots": 28900,
+          "turnoverYi": 46.8,
+          "foreignNet": 5120,
+          "trustNet": 1490,
+          "dealerNet": 280,
+          "totalInstNet": 6890
+        },
+        {
+          "code": "2382",
+          "name": "廣達",
+          "sector": "電腦及週邊",
+          "close": 298.0,
+          "change": 6.5,
+          "changePct": 2.23,
+          "volumeLots": 24150,
+          "turnoverYi": 72.0,
+          "foreignNet": 4890,
+          "trustNet": 1220,
+          "dealerNet": 210,
+          "totalInstNet": 6320
+        },
+        {
+          "code": "4958",
+          "name": "臻鼎-KY",
+          "sector": "電子零組件",
+          "close": 128.5,
+          "change": 4.0,
+          "changePct": 3.21,
+          "volumeLots": 16400,
+          "turnoverYi": 21.1,
+          "foreignNet": 3210,
+          "trustNet": 640,
+          "dealerNet": 150,
+          "totalInstNet": 4000
+        },
+        {
+          "code": "2882",
+          "name": "國泰金",
+          "sector": "金融保險",
+          "close": 68.9,
+          "change": 0.5,
+          "changePct": 0.73,
+          "volumeLots": 22100,
+          "turnoverYi": 15.2,
+          "foreignNet": 3190,
+          "trustNet": 780,
+          "dealerNet": 90,
+          "totalInstNet": 4060
+        },
+        {
+          "code": "2881",
+          "name": "富邦金",
+          "sector": "金融保險",
+          "close": 92.4,
+          "change": 0.8,
+          "changePct": 0.87,
+          "volumeLots": 19400,
+          "turnoverYi": 17.9,
+          "foreignNet": 2840,
+          "trustNet": 910,
+          "dealerNet": 120,
+          "totalInstNet": 3870
+        }
+      ],
+      "topTrustBuy": [
+        {
+          "code": "2317",
+          "name": "鴻海",
+          "sector": "其他電子",
+          "close": 214.5,
+          "change": 4.5,
+          "changePct": 2.14,
+          "volumeLots": 58420,
+          "turnoverYi": 125.3,
+          "foreignNet": 11250,
+          "trustNet": 1840,
+          "dealerNet": 610,
+          "totalInstNet": 13700
+        },
+        {
+          "code": "3037",
+          "name": "欣興",
+          "sector": "電子零組件",
+          "close": 162.0,
+          "change": 5.5,
+          "changePct": 3.51,
+          "volumeLots": 28900,
+          "turnoverYi": 46.8,
+          "foreignNet": 5120,
+          "trustNet": 1490,
+          "dealerNet": 280,
+          "totalInstNet": 6890
+        },
+        {
+          "code": "2382",
+          "name": "廣達",
+          "sector": "電腦及週邊",
+          "close": 298.0,
+          "change": 6.5,
+          "changePct": 2.23,
+          "volumeLots": 24150,
+          "turnoverYi": 72.0,
+          "foreignNet": 4890,
+          "trustNet": 1220,
+          "dealerNet": 210,
+          "totalInstNet": 6320
+        },
+        {
+          "code": "2303",
+          "name": "聯電",
+          "sector": "半導體業",
+          "close": 44.85,
+          "change": -0.35,
+          "changePct": -0.77,
+          "volumeLots": 48200,
+          "turnoverYi": 21.6,
+          "foreignNet": -9450,
+          "trustNet": 1210,
+          "dealerNet": -320,
+          "totalInstNet": -8560
+        },
+        {
+          "code": "3231",
+          "name": "緯創",
+          "sector": "電腦及週邊",
+          "close": 118.5,
+          "change": 3.0,
+          "changePct": 2.6,
+          "volumeLots": 42100,
+          "turnoverYi": 49.9,
+          "foreignNet": 8410,
+          "trustNet": 950,
+          "dealerNet": 430,
+          "totalInstNet": 9790
+        },
+        {
+          "code": "2881",
+          "name": "富邦金",
+          "sector": "金融保險",
+          "close": 92.4,
+          "change": 0.8,
+          "changePct": 0.87,
+          "volumeLots": 19400,
+          "turnoverYi": 17.9,
+          "foreignNet": 2840,
+          "trustNet": 910,
+          "dealerNet": 120,
+          "totalInstNet": 3870
+        },
+        {
+          "code": "2330",
+          "name": "台積電",
+          "sector": "半導體業",
+          "close": 1085.0,
+          "change": 15.0,
+          "changePct": 1.4,
+          "volumeLots": 34210,
+          "turnoverYi": 371.2,
+          "foreignNet": 6420,
+          "trustNet": 810,
+          "dealerNet": 320,
+          "totalInstNet": 7550
+        },
+        {
+          "code": "2882",
+          "name": "國泰金",
+          "sector": "金融保險",
+          "close": 68.9,
+          "change": 0.5,
+          "changePct": 0.73,
+          "volumeLots": 22100,
+          "turnoverYi": 15.2,
+          "foreignNet": 3190,
+          "trustNet": 780,
+          "dealerNet": 90,
+          "totalInstNet": 4060
+        }
+      ],
+      "stocks": {
+        "2330": {
+          "code": "2330",
+          "name": "台積電",
+          "sector": "半導體業",
+          "close": 1085.0,
+          "change": 15.0,
+          "changePct": 1.4,
+          "volumeLots": 34210,
+          "turnoverYi": 371.2,
+          "foreignNet": 6420,
+          "trustNet": 810,
+          "dealerNet": 320,
+          "totalInstNet": 7550
+        },
+        "2317": {
+          "code": "2317",
+          "name": "鴻海",
+          "sector": "其他電子",
+          "close": 214.5,
+          "change": 4.5,
+          "changePct": 2.14,
+          "volumeLots": 58420,
+          "turnoverYi": 125.3,
+          "foreignNet": 11250,
+          "trustNet": 1840,
+          "dealerNet": 610,
+          "totalInstNet": 13700
+        },
+        "2454": {
+          "code": "2454",
+          "name": "聯發科",
+          "sector": "半導體業",
+          "close": 1410.0,
+          "change": 25.0,
+          "changePct": 1.81,
+          "volumeLots": 6840,
+          "turnoverYi": 96.4,
+          "foreignNet": 1180,
+          "trustNet": 340,
+          "dealerNet": -95,
+          "totalInstNet": 1425
+        },
+        "2382": {
+          "code": "2382",
+          "name": "廣達",
+          "sector": "電腦及週邊",
+          "close": 298.0,
+          "change": 6.5,
+          "changePct": 2.23,
+          "volumeLots": 24150,
+          "turnoverYi": 72.0,
+          "foreignNet": 4890,
+          "trustNet": 1220,
+          "dealerNet": 210,
+          "totalInstNet": 6320
+        },
+        "3231": {
+          "code": "3231",
+          "name": "緯創",
+          "sector": "電腦及週邊",
+          "close": 118.5,
+          "change": 3.0,
+          "changePct": 2.6,
+          "volumeLots": 42100,
+          "turnoverYi": 49.9,
+          "foreignNet": 8410,
+          "trustNet": 950,
+          "dealerNet": 430,
+          "totalInstNet": 9790
+        },
+        "3037": {
+          "code": "3037",
+          "name": "欣興",
+          "sector": "電子零組件",
+          "close": 162.0,
+          "change": 5.5,
+          "changePct": 3.51,
+          "volumeLots": 28900,
+          "turnoverYi": 46.8,
+          "foreignNet": 5120,
+          "trustNet": 1490,
+          "dealerNet": 280,
+          "totalInstNet": 6890
+        },
+        "4958": {
+          "code": "4958",
+          "name": "臻鼎-KY",
+          "sector": "電子零組件",
+          "close": 128.5,
+          "change": 4.0,
+          "changePct": 3.21,
+          "volumeLots": 16400,
+          "turnoverYi": 21.1,
+          "foreignNet": 3210,
+          "trustNet": 640,
+          "dealerNet": 150,
+          "totalInstNet": 4000
+        },
+        "2303": {
+          "code": "2303",
+          "name": "聯電",
+          "sector": "半導體業",
+          "close": 44.85,
+          "change": -0.35,
+          "changePct": -0.77,
+          "volumeLots": 48200,
+          "turnoverYi": 21.6,
+          "foreignNet": -9450,
+          "trustNet": 1210,
+          "dealerNet": -320,
+          "totalInstNet": -8560
+        },
+        "2603": {
+          "code": "2603",
+          "name": "長榮",
+          "sector": "航運業",
+          "close": 224.0,
+          "change": -4.5,
+          "changePct": -1.97,
+          "volumeLots": 26300,
+          "turnoverYi": 58.9,
+          "foreignNet": -3820,
+          "trustNet": 540,
+          "dealerNet": -410,
+          "totalInstNet": -3690
+        },
+        "2609": {
+          "code": "2609",
+          "name": "陽明",
+          "sector": "航運業",
+          "close": 74.2,
+          "change": -1.8,
+          "changePct": -2.37,
+          "volumeLots": 31800,
+          "turnoverYi": 23.6,
+          "foreignNet": -5120,
+          "trustNet": -210,
+          "dealerNet": -340,
+          "totalInstNet": -5670
+        },
+        "2881": {
+          "code": "2881",
+          "name": "富邦金",
+          "sector": "金融保險",
+          "close": 92.4,
+          "change": 0.8,
+          "changePct": 0.87,
+          "volumeLots": 19400,
+          "turnoverYi": 17.9,
+          "foreignNet": 2840,
+          "trustNet": 910,
+          "dealerNet": 120,
+          "totalInstNet": 3870
+        },
+        "2882": {
+          "code": "2882",
+          "name": "國泰金",
+          "sector": "金融保險",
+          "close": 68.9,
+          "change": 0.5,
+          "changePct": 0.73,
+          "volumeLots": 22100,
+          "turnoverYi": 15.2,
+          "foreignNet": 3190,
+          "trustNet": 780,
+          "dealerNet": 90,
+          "totalInstNet": 4060
+        },
+        "2308": {
+          "code": "2308",
+          "name": "台達電",
+          "sector": "電子零組件",
+          "close": 412.0,
+          "change": 9.0,
+          "changePct": 2.23,
+          "volumeLots": 8920,
+          "turnoverYi": 36.8,
+          "foreignNet": 2140,
+          "trustNet": 520,
+          "dealerNet": 110,
+          "totalInstNet": 2770
+        },
+        "3017": {
+          "code": "3017",
+          "name": "奇鋐",
+          "sector": "電腦及週邊",
+          "close": 684.0,
+          "change": 22.0,
+          "changePct": 3.32,
+          "volumeLots": 7450,
+          "turnoverYi": 51.0,
+          "foreignNet": 1680,
+          "trustNet": 610,
+          "dealerNet": 140,
+          "totalInstNet": 2430
+        },
+        "2002": {
+          "code": "2002",
+          "name": "中鋼",
+          "sector": "鋼鐵工業",
+          "close": 21.35,
+          "change": -0.25,
+          "changePct": -1.16,
+          "volumeLots": 27500,
+          "turnoverYi": 5.9,
+          "foreignNet": -6240,
+          "trustNet": -180,
+          "dealerNet": -210,
+          "totalInstNet": -6630
+        },
+        "1301": {
+          "code": "1301",
+          "name": "台塑",
+          "sector": "塑膠工業",
+          "close": 38.4,
+          "change": -0.7,
+          "changePct": -1.79,
+          "volumeLots": 18900,
+          "turnoverYi": 7.3,
+          "foreignNet": -4310,
+          "trustNet": -90,
+          "dealerNet": -140,
+          "totalInstNet": -4540
+        }
+      },
+      "topForeignSell": [
+        {
+          "code": "2303",
+          "name": "聯電",
+          "sector": "半導體業",
+          "close": 44.85,
+          "change": -0.35,
+          "changePct": -0.77,
+          "volumeLots": 48200,
+          "turnoverYi": 21.6,
+          "foreignNet": -9450,
+          "trustNet": 1210,
+          "dealerNet": -320,
+          "totalInstNet": -8560
+        },
+        {
+          "code": "2002",
+          "name": "中鋼",
+          "sector": "鋼鐵工業",
+          "close": 21.35,
+          "change": -0.25,
+          "changePct": -1.16,
+          "volumeLots": 27500,
+          "turnoverYi": 5.9,
+          "foreignNet": -6240,
+          "trustNet": -180,
+          "dealerNet": -210,
+          "totalInstNet": -6630
+        },
+        {
+          "code": "2609",
+          "name": "陽明",
+          "sector": "航運業",
+          "close": 74.2,
+          "change": -1.8,
+          "changePct": -2.37,
+          "volumeLots": 31800,
+          "turnoverYi": 23.6,
+          "foreignNet": -5120,
+          "trustNet": -210,
+          "dealerNet": -340,
+          "totalInstNet": -5670
+        },
+        {
+          "code": "1301",
+          "name": "台塑",
+          "sector": "塑膠工業",
+          "close": 38.4,
+          "change": -0.7,
+          "changePct": -1.79,
+          "volumeLots": 18900,
+          "turnoverYi": 7.3,
+          "foreignNet": -4310,
+          "trustNet": -90,
+          "dealerNet": -140,
+          "totalInstNet": -4540
+        },
+        {
+          "code": "2603",
+          "name": "長榮",
+          "sector": "航運業",
+          "close": 224.0,
+          "change": -4.5,
+          "changePct": -1.97,
+          "volumeLots": 26300,
+          "turnoverYi": 58.9,
+          "foreignNet": -3820,
+          "trustNet": 540,
+          "dealerNet": -410,
+          "totalInstNet": -3690
+        },
+        {
+          "code": "2454",
+          "name": "聯發科",
+          "sector": "半導體業",
+          "close": 1410.0,
+          "change": 25.0,
+          "changePct": 1.81,
+          "volumeLots": 6840,
+          "turnoverYi": 96.4,
+          "foreignNet": 1180,
+          "trustNet": 340,
+          "dealerNet": -95,
+          "totalInstNet": 1425
+        },
+        {
+          "code": "3017",
+          "name": "奇鋐",
+          "sector": "電腦及週邊",
+          "close": 684.0,
+          "change": 22.0,
+          "changePct": 3.32,
+          "volumeLots": 7450,
+          "turnoverYi": 51.0,
+          "foreignNet": 1680,
+          "trustNet": 610,
+          "dealerNet": 140,
+          "totalInstNet": 2430
+        },
+        {
+          "code": "2308",
+          "name": "台達電",
+          "sector": "電子零組件",
+          "close": 412.0,
+          "change": 9.0,
+          "changePct": 2.23,
+          "volumeLots": 8920,
+          "turnoverYi": 36.8,
+          "foreignNet": 2140,
+          "trustNet": 520,
+          "dealerNet": 110,
+          "totalInstNet": 2770
+        }
+      ],
+      "topTrustSell": [
+        {
+          "code": "2609",
+          "name": "陽明",
+          "sector": "航運業",
+          "close": 74.2,
+          "change": -1.8,
+          "changePct": -2.37,
+          "volumeLots": 31800,
+          "turnoverYi": 23.6,
+          "foreignNet": -5120,
+          "trustNet": -210,
+          "dealerNet": -340,
+          "totalInstNet": -5670
+        },
+        {
+          "code": "2002",
+          "name": "中鋼",
+          "sector": "鋼鐵工業",
+          "close": 21.35,
+          "change": -0.25,
+          "changePct": -1.16,
+          "volumeLots": 27500,
+          "turnoverYi": 5.9,
+          "foreignNet": -6240,
+          "trustNet": -180,
+          "dealerNet": -210,
+          "totalInstNet": -6630
+        },
+        {
+          "code": "1301",
+          "name": "台塑",
+          "sector": "塑膠工業",
+          "close": 38.4,
+          "change": -0.7,
+          "changePct": -1.79,
+          "volumeLots": 18900,
+          "turnoverYi": 7.3,
+          "foreignNet": -4310,
+          "trustNet": -90,
+          "dealerNet": -140,
+          "totalInstNet": -4540
+        },
+        {
+          "code": "2454",
+          "name": "聯發科",
+          "sector": "半導體業",
+          "close": 1410.0,
+          "change": 25.0,
+          "changePct": 1.81,
+          "volumeLots": 6840,
+          "turnoverYi": 96.4,
+          "foreignNet": 1180,
+          "trustNet": 340,
+          "dealerNet": -95,
+          "totalInstNet": 1425
+        },
+        {
+          "code": "2308",
+          "name": "台達電",
+          "sector": "電子零組件",
+          "close": 412.0,
+          "change": 9.0,
+          "changePct": 2.23,
+          "volumeLots": 8920,
+          "turnoverYi": 36.8,
+          "foreignNet": 2140,
+          "trustNet": 520,
+          "dealerNet": 110,
+          "totalInstNet": 2770
+        },
+        {
+          "code": "2603",
+          "name": "長榮",
+          "sector": "航運業",
+          "close": 224.0,
+          "change": -4.5,
+          "changePct": -1.97,
+          "volumeLots": 26300,
+          "turnoverYi": 58.9,
+          "foreignNet": -3820,
+          "trustNet": 540,
+          "dealerNet": -410,
+          "totalInstNet": -3690
+        },
+        {
+          "code": "3017",
+          "name": "奇鋐",
+          "sector": "電腦及週邊",
+          "close": 684.0,
+          "change": 22.0,
+          "changePct": 3.32,
+          "volumeLots": 7450,
+          "turnoverYi": 51.0,
+          "foreignNet": 1680,
+          "trustNet": 610,
+          "dealerNet": 140,
+          "totalInstNet": 2430
+        },
+        {
+          "code": "4958",
+          "name": "臻鼎-KY",
+          "sector": "電子零組件",
+          "close": 128.5,
+          "change": 4.0,
+          "changePct": 3.21,
+          "volumeLots": 16400,
+          "turnoverYi": 21.1,
+          "foreignNet": 3210,
+          "trustNet": 640,
+          "dealerNet": 150,
+          "totalInstNet": 4000
+        }
+      ],
+      "tomorrowBrief": {
+        "dateShort": "12/14",
+        "score": 21,
+        "regime": "順風",
+        "tacticalHint": "微台日盤收漲、夜盤偏強，惟漲跌家數偏弱，開高勿追",
+        "prevDateShort": "12/11",
+        "oiAction": "空單減少",
+        "oiDeltaAbs": 4721,
+        "oiGood": true,
+        "m30Count": 30,
+        "m30StartShort": "11/02",
+        "m30Diff": -2030.45
+      }
+    }
+  }
+}
