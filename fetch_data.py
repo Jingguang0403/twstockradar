@@ -378,6 +378,22 @@ def _extract_name_and_diff_from_dict(row_dict):
     return name, (diff_val if diff_val is not None else 0.0)
 
 
+def _extract_twse_fields_and_rows(json_obj):
+    """
+    統一解析證交所 RWD API 回傳結構：
+    支援頂層 fields/data 以及新版 tables[*].fields / tables[*].data 兩種格式。
+    """
+    if not isinstance(json_obj, dict) or json_obj.get("stat") != "OK":
+        return [], []
+    if isinstance(json_obj.get("data"), list) and json_obj["data"]:
+        return json_obj.get("fields", []), json_obj["data"]
+    if isinstance(json_obj.get("tables"), list):
+        for tbl in json_obj["tables"]:
+            if isinstance(tbl, dict) and isinstance(tbl.get("data"), list) and tbl["data"]:
+                return tbl.get("fields", []), tbl["data"]
+    return [], []
+
+
 def _parse_twse_bfi_rows(json_obj):
     """
     解析 TWSE BFI82U / BFIAUU 報表列，回傳各身分買賣差額 (單位：元)。
@@ -437,10 +453,8 @@ def _parse_twse_bfi_rows(json_obj):
 
 def _reconcile_full_market_twse_inst(ymd, reg_foreign_yi, reg_trust_yi, reg_dealer_yi):
     """
-    比對全市場含鉅額交易之公開彙總口徑（鉅亨網 cnyes / HiStock / Yahoo奇摩股市 / 玩股網），
-    自動偵測各網站數值單位（元 / 千元 / 萬元 / 百萬元 / 億元），
-    僅在交易日期一致、且「外資買賣超金額」與證交所一般盤誤差 <= 0.15 億時才採納，
-    並強制以 foreign + trust + dealer 重算合計。
+    第 3 層備援：比對全市場含鉅額交易之公開彙總口徑（Yahoo奇摩股市 / HiStock / 鉅亨網），
+    使用葉節點 HTML 提取避免外層容器標籤干擾，並自動匹配單位比例（億/百萬/萬/千/元）。
     """
     dt_obj = datetime.strptime(ymd, "%Y%m%d")
     ymd_dash = dt_obj.strftime("%Y-%m-%d")
@@ -458,7 +472,6 @@ def _reconcile_full_market_twse_inst(ymd, reg_foreign_yi, reg_trust_yi, reg_deal
     def _validate_candidate(source_name, raw_f, raw_t, raw_d):
         if raw_f == 0.0 or raw_t == 0.0:
             return None
-        # 自動匹配單位比例：億元(1.0)、百萬元(1e-2)、萬元(1e-4)、千元(1e-5)、元(1e-8)
         matched_scale = None
         for scale in (1.0, 1e-2, 1e-4, 1e-5, 1e-8):
             if abs(raw_f * scale - reg_foreign_yi) <= 0.15:
@@ -486,14 +499,70 @@ def _reconcile_full_market_twse_inst(ymd, reg_foreign_yi, reg_trust_yi, reg_deal
             "total": tot,
         }
 
-    # 來源 1: 鉅亨網 cnyes 加權指數 (TWS:TSE01:INDEX) 三大法人買賣超 API
+    # 來源 A: Yahoo 奇摩股市加權指數 (^TWII) 三大法人買賣超
+    try:
+        y_url = "https://tw.stock.yahoo.com/quote/%5ETWII/institutional"
+        resp = SESSION.get(y_url, headers=browser_headers, timeout=15, verify=False)
+        if resp.status_code == 200 and resp.text:
+            html = resp.text
+            for pat in [
+                rf'"{ymd_dash}[^"]*"[^}}]{{0,400}}?"foreign[^"]*"[^0-9\-]*([\-0-9.]+)[^}}]{{0,300}}?"(?:investment)?[Tt]rust[^"]*"[^0-9\-]*([\-0-9.]+)[^}}]{{0,300}}?"dealer[^"]*"[^0-9\-]*([\-0-9.]+)',
+                rf'"{ymd_slash}[^"]*"[^}}]{{0,400}}?"foreign[^"]*"[^0-9\-]*([\-0-9.]+)[^}}]{{0,300}}?"(?:investment)?[Tt]rust[^"]*"[^0-9\-]*([\-0-9.]+)[^}}]{{0,300}}?"dealer[^"]*"[^0-9\-]*([\-0-9.]+)',
+            ]:
+                m = re.search(pat, html)
+                if m:
+                    valid = _validate_candidate(
+                        "YahooTW-JSON", parse_float(m.group(1)), parse_float(m.group(2)), parse_float(m.group(3))
+                    )
+                    if valid:
+                        return valid
+
+            for row_html in re.findall(r"<(?:tr|li)[^>]*>(.*?)</(?:tr|li)>", html, flags=re.S | re.I):
+                leaf_texts = [
+                    re.sub(r"\s+", "", t)
+                    for t in re.findall(r"<[^<>]+>([^<>]+)</[^<>]+>", row_html)
+                    if re.sub(r"\s+", "", t)
+                ]
+                if any(d_tok in leaf_texts[:3] for d_tok in (ymd_slash, ymd_dash, mmdd_slash, mmdd_short)):
+                    nums = [parse_float(c) for c in leaf_texts[1:7] if re.match(r"^[\+\-]?[\d,]+(?:\.\d+)?$", c)]
+                    if len(nums) >= 3:
+                        valid = _validate_candidate("YahooTW-Leaf", nums[0], nums[1], nums[2])
+                        if valid:
+                            return valid
+    except Exception as e:
+        print(f"[WARN] YahooTW institutional check skipped: {e}")
+
+    # 來源 B: HiStock 三大法人買賣超彙總表 (含鉅額交易)
+    try:
+        hs_headers = dict(browser_headers)
+        hs_headers["Referer"] = "https://histock.tw/"
+        resp = SESSION.get("https://histock.tw/stock/three.aspx", headers=hs_headers, timeout=15, verify=False)
+        if resp.status_code == 200 and resp.text:
+            for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", resp.text, flags=re.S | re.I):
+                cells = [
+                    re.sub(r"\s+", "", re.sub(r"<[^>]+>", "", c))
+                    for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", tr, flags=re.S | re.I)
+                ]
+                if len(cells) >= 6 and any(d_tok in cells[0] for d_tok in (ymd_slash, ymd_dash, mmdd_slash, mmdd_short)):
+                    nums = [parse_float(c) for c in cells[1:] if re.match(r"^[\+\-]?[\d,]+(?:\.\d+)?$", c)]
+                    if len(nums) >= 5:
+                        valid = _validate_candidate("HiStock", nums[0], nums[1], nums[4])
+                        if valid:
+                            return valid
+                    elif len(nums) >= 3:
+                        valid = _validate_candidate("HiStock", nums[0], nums[1], nums[2])
+                        if valid:
+                            return valid
+    except Exception as e:
+        print(f"[WARN] HiStock check skipped: {e}")
+
+    # 來源 C: 鉅亨網 cnyes 三大法人 API
     cnyes_headers = dict(browser_headers)
     cnyes_headers["Referer"] = "https://www.cnyes.com/"
-    cnyes_urls = [
+    for cu in (
         "https://marketinfo.api.cnyes.com/mi/api/v1/investors/buysell/TWS%3ATSE01%3AINDEX",
         "https://marketinfo.api.cnyes.com/mi/api/v1/investors/buysell/TWS%3A0000%3AINDEX",
-    ]
-    for cu in cnyes_urls:
+    ):
         try:
             resp = SESSION.get(cu, headers=cnyes_headers, timeout=15, verify=False)
             if resp.status_code == 200:
@@ -515,86 +584,21 @@ def _reconcile_full_market_twse_inst(ymd, reg_foreign_yi, reg_trust_yi, reg_deal
                             matched_date = (ymd_dash in d_str or ymd in d_str)
                         if not matched_date:
                             continue
-
-                        f_raw = parse_float(
-                            row.get("foreignBuySell", row.get("foreignNet", row.get("foreign", row.get("fNet", 0))))
-                        )
-                        t_raw = parse_float(
-                            row.get(
-                                "investmentTrustBuySell",
-                                row.get("trustBuySell", row.get("trustNet", row.get("investmentTrustNet", row.get("trust", 0)))),
-                            )
-                        )
-                        d_raw = parse_float(
-                            row.get("dealerBuySell", row.get("dealerNet", row.get("dealer", row.get("dNet", 0))))
-                        )
-                        print(f"[INFO] cnyes candidate row ({ymd_dash}): f_raw={f_raw}, t_raw={t_raw}, d_raw={d_raw}")
+                        f_raw = parse_float(row.get("foreignBuySell", row.get("foreignNet", row.get("foreign", 0))))
+                        t_raw = parse_float(row.get("investmentTrustBuySell", row.get("trustBuySell", row.get("trustNet", row.get("trust", 0)))))
+                        d_raw = parse_float(row.get("dealerBuySell", row.get("dealerNet", row.get("dealer", 0))))
                         valid = _validate_candidate("cnyes", f_raw, t_raw, d_raw)
                         if valid:
                             return valid
-            else:
-                print(f"[WARN] cnyes HTTP {resp.status_code} ({cu})")
         except Exception as e:
             print(f"[WARN] cnyes check skipped ({cu}): {e}")
-
-    # 來源 2: HiStock 三大法人買賣超彙總表 (含鉅額交易)
-    try:
-        resp = SESSION.get("https://histock.tw/stock/three.aspx", headers=browser_headers, timeout=15, verify=False)
-        if resp.status_code == 200 and resp.text:
-            for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", resp.text, flags=re.S | re.I):
-                cells = [
-                    re.sub(r"\s+", "", re.sub(r"<[^>]+>", "", c))
-                    for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", tr, flags=re.S | re.I)
-                ]
-                if len(cells) >= 4 and any(d_tok in cells[0] for d_tok in (ymd_slash, ymd_dash, mmdd_slash, mmdd_short)):
-                    nums = [parse_float(c) for c in cells[1:6] if re.search(r"\d", c)]
-                    print(f"[INFO] HiStock candidate row ({cells[0]}): nums={nums}")
-                    if len(nums) >= 3:
-                        valid = _validate_candidate("HiStock", nums[0], nums[1], nums[2])
-                        if valid:
-                            return valid
-    except Exception as e:
-        print(f"[WARN] HiStock check skipped: {e}")
-
-    # 來源 3: Yahoo 奇摩股市加權指數 (^TWII) 三大法人買賣超
-    try:
-        y_url = "https://tw.stock.yahoo.com/quote/%5ETWII/institutional"
-        resp = SESSION.get(y_url, headers=browser_headers, timeout=15, verify=False)
-        if resp.status_code == 200 and resp.text:
-            html = resp.text
-            for pat in [
-                rf'"{ymd_dash}"[^}}]{{0,350}}?"foreign[^"]*"[^0-9\-]*([\-0-9.]+)[^}}]{{0,250}}?"(?:investment)?[Tt]rust[^"]*"[^0-9\-]*([\-0-9.]+)[^}}]{{0,250}}?"dealer[^"]*"[^0-9\-]*([\-0-9.]+)',
-                rf'"{ymd_slash}"[^}}]{{0,350}}?"foreign[^"]*"[^0-9\-]*([\-0-9.]+)[^}}]{{0,250}}?"(?:investment)?[Tt]rust[^"]*"[^0-9\-]*([\-0-9.]+)[^}}]{{0,250}}?"dealer[^"]*"[^0-9\-]*([\-0-9.]+)',
-            ]:
-                m = re.search(pat, html)
-                if m:
-                    f_v, t_v, d_v = parse_float(m.group(1)), parse_float(m.group(2)), parse_float(m.group(3))
-                    print(f"[INFO] YahooTW-JSON candidate ({ymd_dash}): f={f_v}, t={t_v}, d={d_v}")
-                    valid = _validate_candidate("YahooTW-JSON", f_v, t_v, d_v)
-                    if valid:
-                        return valid
-
-            for row_html in re.findall(r"<(?:tr|li)[^>]*>(.*?)</(?:tr|li)>", html, flags=re.S | re.I):
-                cells = [
-                    re.sub(r"\s+", "", re.sub(r"<[^>]+>", "", c))
-                    for c in re.findall(r"<(?:td|th|div|span)[^>]*>(.*?)</(?:td|th|div|span)>", row_html, flags=re.S | re.I)
-                ]
-                cells = [c for c in cells if c]
-                if any(d_tok in cells[:2] for d_tok in (ymd_slash, ymd_dash, mmdd_slash, mmdd_short)):
-                    nums = [parse_float(c) for c in cells[1:6] if re.match(r"^[\+\-]?[\d,]+\.\d+$", c)]
-                    if len(nums) >= 3:
-                        valid = _validate_candidate("YahooTW-Table", nums[0], nums[1], nums[2])
-                        if valid:
-                            return valid
-    except Exception as e:
-        print(f"[WARN] YahooTW institutional check skipped: {e}")
 
     return None
 
 
 def fetch_twse_block_institutions(ymd):
     """
-    抓取證交所「鉅額交易三大法人買賣金額統計表 (BFIAUU)」
+    第 1 層：抓取證交所「鉅額交易三大法人買賣金額統計表 (BFIAUU)」
     """
     twse_headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -604,9 +608,9 @@ def fetch_twse_block_institutions(ymd):
         "X-Requested-With": "XMLHttpRequest",
     }
     endpoints = [
+        ("https://www.twse.com.tw/rwd/zh/block/BFIAUU", {"response": "json", "dayDate": ymd, "type": "day"}),
         ("https://www.twse.com.tw/rwd/zh/block/BFIAUU", {"response": "json", "date": ymd, "selectType": "day"}),
         ("https://www.twse.com.tw/rwd/zh/fund/BFIAUU", {"response": "json", "dayDate": ymd, "type": "day"}),
-        ("https://www.twse.com.tw/rwd/zh/block/BFIAUU", {"response": "json", "dayDate": ymd, "type": "day"}),
         ("https://www.twse.com.tw/rwd/zh/block/BFIAUU", {"response": "json", "date": ymd}),
         ("https://www.twse.com.tw/rwd/zh/afterTrading/BFIAUU", {"response": "json", "dayDate": ymd, "type": "day"}),
     ]
@@ -627,7 +631,7 @@ def fetch_twse_block_institutions(ymd):
                         return parsed
         except Exception as e:
             print(f"[WARN] TWSE BFIAUU fetch attempt failed ({url}): {e}")
-        time.sleep(0.35)
+        time.sleep(0.3)
 
     return _parse_twse_bfi_rows(None)
 
@@ -636,8 +640,9 @@ def fetch_twse_institutions(ymd):
     """
     抓取集中市場三大法人買賣金額統計：
     1. 證交所一般交易 (BFI82U)
-    2. 證交所鉅額交易 (BFIAUU) 或全市場彙總校準（含鉅額交易）
-    3. 強制以 foreign + trust + dealer 計算 total，保證帳目絕對一致
+    2. 證交所鉅額交易 (BFIAUU)
+    3. 若 BFIAUU 未回傳，由 fetch_twse_stock_institutions 透過證交所官方 TWT44U（含鉅額交易）vs T86（不含鉅額交易）
+       逐檔股數差額 × 收盤價精準補計投信鉅額交易，最後再以公開全市場彙總交叉校準。
     """
     res = {
         "foreign": 0.0,
@@ -652,6 +657,7 @@ def fetch_twse_institutions(ymd):
         "_rawTrustNtd": 0.0,
         "_rawDealerNtd": 0.0,
         "_fullMarketMatched": False,
+        "_reconcileSource": "BFI82U_only",
     }
 
     reg_data = get_json(
@@ -678,6 +684,8 @@ def fetch_twse_institutions(ymd):
     res["_rawTrustNtd"] = total_trust
     res["_rawDealerNtd"] = total_dealer
     res["_fullMarketMatched"] = bool(blk["ok"])
+    if blk["ok"]:
+        res["_reconcileSource"] = "BFI82U+BFIAUU"
 
     res["foreignMain"] = round(total_f_main / 1e8, 2)
     res["foreignDealer"] = round(total_f_dlr / 1e8, 2)
@@ -688,52 +696,125 @@ def fetch_twse_institutions(ymd):
     res["dealer"] = round(total_dealer / 1e8, 2)
     res["total"] = round(res["foreign"] + res["trust"] + res["dealer"], 2)
 
-    if not blk["ok"] and res["foreign"] != 0.0:
-        reconciled = _reconcile_full_market_twse_inst(ymd, res["foreign"], res["trust"], res["dealer"])
-        if reconciled:
-            res["foreign"] = reconciled["foreign"]
-            res["trust"] = reconciled["trust"]
-            res["dealer"] = reconciled["dealer"]
-            res["total"] = round(res["foreign"] + res["trust"] + res["dealer"], 2)
-            res["_fullMarketMatched"] = True
-
     print(
-        f"[INFO] TWSE Institutions final (Yi): "
+        f"[INFO] TWSE Institutions stage-1 (Yi): "
         f"foreign={res['foreign']}, trust={res['trust']}, "
         f"dealer={res['dealer']} (self={res['dealerSelf']}, hedge={res['dealerHedge']}), "
-        f"total={res['total']}, fullMatched={res['_fullMarketMatched']}"
+        f"total={res['total']}, source={res['_reconcileSource']}"
     )
     return res
 
 
 def fetch_twse_stock_institutions(ymd, stocks, all_close_prices=None, inst_summary=None):
-    """抓取個股三大法人買賣超日報 (T86) 並寫入 stocks 字典"""
+    """
+    抓取個股三大法人買賣超日報 (T86, 不含鉅額交易) 並寫入 stocks 字典；
+    若前階段尚未取得鉅額交易明細：
+      - 第 2 層（核心精算）：比對證交所官方「投信買賣超彙總表 (TWT44U，官方明文包含盤中、盤後定價、零股及鉅額交易)」
+        與 T86 一般盤之逐檔股數差額 × 當日收盤價（完整涵蓋所有 00 開頭 ETF 與上市個股），將投信鉅額交易精準補計。
+      - 第 3 層（備援保底）：若 TWT44U 亦無差額，則呼叫公開全市場彙總校準。
+    """
     url = "https://www.twse.com.tw/rwd/zh/fund/T86"
     data = get_json(url, params={"response": "json", "date": ymd, "selectType": "ALLBUT0999"}, sleep_after=1.0)
-    if data and data.get("stat") == "OK":
-        fields = data.get("fields", [])
-        idx_foreign = next((i for i, f in enumerate(fields) if "外陸資買賣超股數" in f), 4)
-        idx_foreign_dealer = next((i for i, f in enumerate(fields) if "外資自營商買賣超股數" in f), 7)
-        idx_trust = next((i for i, f in enumerate(fields) if "投信買賣超股數" in f), 10)
-        idx_dealer = next((i for i, f in enumerate(fields) if f == "自營商買賣超股數"), 11)
-        idx_total = next((i for i, f in enumerate(fields) if "三大法人買賣超股數" in f), -1)
+    t86_trust_shares = {}
+    fields, rows = _extract_twse_fields_and_rows(data)
+    if rows:
+        idx_foreign = next((i for i, f in enumerate(fields) if "外陸資買賣超股數" in str(f)), 4)
+        idx_foreign_dealer = next((i for i, f in enumerate(fields) if "外資自營商買賣超股數" in str(f)), 7)
+        idx_trust = next((i for i, f in enumerate(fields) if "投信買賣超股數" in str(f)), 10)
+        idx_dealer = next((i for i, f in enumerate(fields) if str(f).strip() == "自營商買賣超股數"), 11)
+        idx_total = next((i for i, f in enumerate(fields) if "三大法人買賣超股數" in str(f)), -1)
 
-        for r in data.get("data", []):
+        for r in rows:
+            if not r:
+                continue
             code = str(r[0]).strip()
+            t_sh = parse_float(r[idx_trust]) if idx_trust < len(r) else 0.0
+            t86_trust_shares[code] = t_sh
             if code in stocks:
-                f_main = parse_float(r[idx_foreign]) / 1000.0
+                f_main = parse_float(r[idx_foreign]) / 1000.0 if idx_foreign < len(r) else 0.0
                 f_dlr = parse_float(r[idx_foreign_dealer]) / 1000.0 if idx_foreign_dealer < len(r) else 0.0
                 f_lots = int(round(f_main + f_dlr))
-                t_lots = int(round(parse_float(r[idx_trust]) / 1000.0))
-                d_lots = int(round(parse_float(r[idx_dealer]) / 1000.0))
-                tot_lots = int(round(parse_float(r[idx_total]) / 1000.0)) if idx_total >= 0 else (f_lots + t_lots + d_lots)
+                t_lots = int(round(t_sh / 1000.0))
+                d_lots = int(round(parse_float(r[idx_dealer]) / 1000.0)) if idx_dealer < len(r) else 0
+                tot_lots = (
+                    int(round(parse_float(r[idx_total]) / 1000.0))
+                    if (idx_total >= 0 and idx_total < len(r))
+                    else (f_lots + t_lots + d_lots)
+                )
                 stocks[code]["foreignNet"] = f_lots
                 stocks[code]["trustNet"] = t_lots
                 stocks[code]["dealerNet"] = d_lots
                 stocks[code]["totalInstNet"] = tot_lots
 
     if inst_summary is not None:
-        for tmp_k in ("_rawForeignNtd", "_rawTrustNtd", "_rawDealerNtd", "_fullMarketMatched"):
+        if not inst_summary.get("_fullMarketMatched") and all_close_prices and t86_trust_shares:
+            twt44 = get_json(
+                "https://www.twse.com.tw/rwd/zh/fund/TWT44U",
+                params={"response": "json", "date": ymd},
+                sleep_after=1.0,
+            )
+            f44, r44 = _extract_twse_fields_and_rows(twt44)
+            if r44:
+                idx_c = next((i for i, f in enumerate(f44) if "代號" in str(f)), 1)
+                idx_net = next((i for i, f in enumerate(f44) if "買賣超股數" in str(f)), len(f44) - 1)
+                block_ntd_delta = 0.0
+                diff_items = []
+                for r in r44:
+                    if not r or len(r) <= max(idx_c, idx_net):
+                        continue
+                    code = str(r[idx_c]).strip()
+                    close_px = all_close_prices.get(code, 0.0)
+                    if not code or close_px <= 0:
+                        continue
+                    full_sh = parse_float(r[idx_net])
+                    reg_sh = t86_trust_shares.get(code, 0.0)
+                    diff_sh = full_sh - reg_sh
+                    if abs(diff_sh) >= 100:
+                        delta_val = diff_sh * close_px
+                        block_ntd_delta += delta_val
+                        diff_items.append(f"{code}:{round(delta_val / 1e8, 2):+.2f}Yi")
+                        if code in stocks:
+                            diff_lots = int(round(diff_sh / 1000.0))
+                            if diff_lots != 0:
+                                stocks[code]["trustNet"] += diff_lots
+                                stocks[code]["totalInstNet"] += diff_lots
+
+                if abs(block_ntd_delta) >= 1e5:
+                    adj_trust_ntd = inst_summary["_rawTrustNtd"] + block_ntd_delta
+                    inst_summary["trust"] = round(adj_trust_ntd / 1e8, 2)
+                    inst_summary["total"] = round(
+                        inst_summary["foreign"] + inst_summary["trust"] + inst_summary["dealer"], 2
+                    )
+                    inst_summary["_fullMarketMatched"] = True
+                    inst_summary["_reconcileSource"] = "BFI82U+(TWT44U-T86)"
+                    print(
+                        f"[INFO] Reconciled TWSE Trust via official TWT44U-T86 block delta ({round(block_ntd_delta / 1e8, 2):+.2f} Yi, "
+                        f"items={diff_items[:8]}): trust={inst_summary['trust']}, total={inst_summary['total']}"
+                    )
+            else:
+                print(f"[WARN] TWT44U returned no rows for {ymd}: stat={twt44.get('stat') if isinstance(twt44, dict) else None}")
+
+        if not inst_summary.get("_fullMarketMatched") and inst_summary.get("foreign", 0.0) != 0.0:
+            reconciled = _reconcile_full_market_twse_inst(
+                ymd, inst_summary["foreign"], inst_summary["trust"], inst_summary["dealer"]
+            )
+            if reconciled:
+                inst_summary["foreign"] = reconciled["foreign"]
+                inst_summary["trust"] = reconciled["trust"]
+                inst_summary["dealer"] = reconciled["dealer"]
+                inst_summary["total"] = round(
+                    inst_summary["foreign"] + inst_summary["trust"] + inst_summary["dealer"], 2
+                )
+                inst_summary["_fullMarketMatched"] = True
+                inst_summary["_reconcileSource"] = "BFI82U+ExternalCrossCheck"
+
+        print(
+            f"[SUMMARY] Final TWSE Institutions ({ymd}): "
+            f"foreign={inst_summary['foreign']}, trust={inst_summary['trust']}, "
+            f"dealer={inst_summary['dealer']}, total={inst_summary['total']} "
+            f"[source={inst_summary.get('_reconcileSource')}]"
+        )
+        for tmp_k in ("_rawForeignNtd", "_rawTrustNtd", "_rawDealerNtd", "_fullMarketMatched", "_reconcileSource"):
             inst_summary.pop(tmp_k, None)
 
 
