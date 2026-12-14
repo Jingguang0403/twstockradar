@@ -438,22 +438,16 @@ def _parse_twse_bfi_rows(json_obj):
 def fetch_twse_block_institutions(ymd):
     """
     抓取證交所「鉅額交易三大法人買賣金額統計表 (BFIAUU)」
-    包含 selectType=day / selectType=ALL / date / dayDate 等官方參數組合
+    正確官方路徑為 /rwd/zh/block/BFIAUU 且不帶 selectType 參數（TWSE 該接口帶 selectType 反而會回傳空白）。
     """
     endpoints = [
-        ("https://www.twse.com.tw/rwd/zh/block/BFIAUU", {"response": "json", "date": ymd, "selectType": "day"}),
-        ("https://www.twse.com.tw/rwd/zh/block/BFIAUU", {"response": "json", "date": ymd, "selectType": "ALL"}),
         ("https://www.twse.com.tw/rwd/zh/block/BFIAUU", {"response": "json", "date": ymd}),
-        ("https://www.twse.com.tw/rwd/zh/block/BFIAUU", {"response": "json", "dayDate": ymd, "selectType": "day"}),
         ("https://www.twse.com.tw/rwd/zh/block/BFIAUU", {"response": "json", "dayDate": ymd}),
-        ("https://www.twse.com.tw/rwd/zh/afterTrading/BFIAUU", {"response": "json", "date": ymd, "selectType": "day"}),
+        ("https://www.twse.com.tw/block/BFIAUU", {"response": "json", "date": ymd}),
         ("https://www.twse.com.tw/rwd/zh/afterTrading/BFIAUU", {"response": "json", "date": ymd}),
-        ("https://www.twse.com.tw/rwd/zh/fund/BFIAUU", {"response": "json", "date": ymd, "selectType": "day"}),
-        ("https://www.twse.com.tw/rwd/zh/fund/BFIAUU", {"response": "json", "dayDate": ymd, "type": "day"}),
-        ("https://www.twse.com.tw/exchangeReport/BFIAUU", {"response": "json", "date": ymd, "selectType": "day"}),
     ]
     for url, params in endpoints:
-        data = get_json(url, params=params, retries=1, sleep_after=0.45)
+        data = get_json(url, params=params, retries=1, sleep_after=0.5)
         if isinstance(data, dict) and data.get("stat") == "OK":
             parsed = _parse_twse_bfi_rows(data)
             if parsed["ok"]:
@@ -468,7 +462,7 @@ def fetch_twse_block_institutions(ymd):
                 sample = (data.get("data") or (data.get("tables") or [{}])[0].get("data") or [])[:4]
                 print(f"[WARN] TWSE BFIAUU stat=OK but rows unmatched ({url}): {sample}")
 
-    print("[INFO] TWSE BFIAUU direct endpoints returned no match; will reconcile via TWT44U vs T86.")
+    print("[INFO] TWSE BFIAUU direct endpoints returned no match; will reconcile via TWT44U vs T86(ALL).")
     return _parse_twse_bfi_rows(None)
 
 
@@ -538,12 +532,16 @@ def fetch_twse_institutions(ymd):
 
 def fetch_twse_stock_institutions(ymd, stocks, all_close_prices=None, inst_summary=None):
     """
-    抓取個股三大法人買賣超日報 (T86) 寫入 stocks 字典；
-    若 BFIAUU 未直接回傳鉅額交易統計，則自動比對證交所「投信買賣超彙總表 (TWT44U)」與 T86
-    在全市場（含 00 開頭 ETF 與一般股票）的股數差額 × 收盤價，精準補計投信鉅額/盤後交易金額。
+    抓取個股三大法人買賣超日報 (T86)；
+    注意：T86 必須使用 selectType=ALL（而非 ALLBUT0999），才能同時取得 00 開頭 ETF 的一般盤投信買賣超股數！
+    若 BFIAUU 未直接命中，則以全市場 TWT44U（含盤後與鉅額）減去 T86(ALL) 逐檔股數差額 × 收盤價，
+    精準補計投信鉅額/盤後交易金額（例如 0050 / 高股息 ETF 鉅額賣超 -9.83 億）。
     """
     url = "https://www.twse.com.tw/rwd/zh/fund/T86"
-    data = get_json(url, params={"response": "json", "date": ymd, "selectType": "ALLBUT0999"}, sleep_after=1.0)
+    data = get_json(url, params={"response": "json", "date": ymd, "selectType": "ALL"}, sleep_after=1.0)
+    if not data or data.get("stat") != "OK":
+        data = get_json(url, params={"response": "json", "date": ymd, "selectType": "ALLBUT0999"}, sleep_after=1.0)
+
     t86_trust_shares = {}
     if data and data.get("stat") == "OK":
         fields = data.get("fields", [])
@@ -569,7 +567,7 @@ def fetch_twse_stock_institutions(ymd, stocks, all_close_prices=None, inst_summa
                 stocks[code]["dealerNet"] = d_lots
                 stocks[code]["totalInstNet"] = tot_lots
 
-    # 若 BFIAUU 未命中，改以官方 TWT44U (含盤後與鉅額交易，涵蓋 00 開頭 ETF + 所有股票) 差額精準補計
+    # 若 BFIAUU 未命中，改以官方 TWT44U (含盤後與鉅額交易) 減去 T86(ALL) 差額精準補計
     if inst_summary is not None:
         if not inst_summary.get("_blockMatched") and all_close_prices and t86_trust_shares:
             twt44 = get_json(
@@ -610,7 +608,7 @@ def fetch_twse_stock_institutions(ymd, stocks, all_close_prices=None, inst_summa
                         (inst_summary["_rawForeignNtd"] + adj_trust_ntd + inst_summary["_rawDealerNtd"]) / 1e8, 2
                     )
                     print(
-                        f"[INFO] Reconciled TWSE Trust via TWT44U-T86 ({round(block_ntd_delta / 1e8, 2):+.2f} Yi, "
+                        f"[INFO] Reconciled TWSE Trust via TWT44U-T86(ALL) ({round(block_ntd_delta / 1e8, 2):+.2f} Yi, "
                         f"items={matched_diff_items[:6]}): trust={inst_summary['trust']}, total={inst_summary['total']}"
                     )
 
