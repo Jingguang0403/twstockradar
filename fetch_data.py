@@ -711,7 +711,7 @@ def fetch_taifex_data(date_str):
     dt_curr = datetime.strptime(date_str, "%Y-%m-%d")
     slash_date = dt_curr.strftime("%Y/%m/%d")
     prev_1d = (dt_curr - timedelta(days=4)).strftime("%Y/%m/%d")
-    next_1d = (dt_curr + timedelta(days=1)).strftime("%Y/%m/%d")
+    next_1d = (dt_curr + timedelta(days=4)).strftime("%Y/%m/%d")
     start_14d = (dt_curr - timedelta(days=14)).strftime("%Y/%m/%d")
     start_55d = (dt_curr - timedelta(days=55)).strftime("%Y/%m/%d")
 
@@ -1087,27 +1087,79 @@ def ensure_30d_macro_series(db, date_str, margin, futures, foreign_tx_oi_by_date
     return sorted_series
 
 
-def build_tomorrow_brief(date_str, taiex, inst, margin, futures, breadth, sectors, macro_series, global_markets):
+def _generate_gemini_daily_notes(date_str, context_payload):
     """
-    依據當日籌碼、期貨日夜盤、融資30日變化與漲跌家數，計算環境燈分數並生成「明日功課摘要」
+    若 GitHub Secrets 有設定 GEMINI_API_KEY（選用），每日自動呼叫 Gemini 生成不重複的盤後深度點評與明日注意事項。
+    未設定時自動回傳 None，由內建多維度動態分析引擎接手生成。
     """
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        return None
+
+    prompt = (
+        f"你是專業台股籌碼與衍生性商品分析師。請根據以下 {date_str} 的官方盤後數據，"
+        "撰寫給投資人的「明日注意事項」，必須緊扣今日實際數字、類股與指標股，不可寫空泛套話。"
+        "請嚴格回傳 JSON 格式，包含 3 個字串欄位："
+        '{"headline": "一句話點出今日盤勢核心特徵與明日主軸（35字內）", '
+        '"sectorFocus": "點名今日最強類股與外資/投信主要買賣超個股動向（55字內）", '
+        '"actionPlan": "給出明日開盤具體觀察重點、強弱分界與風險提醒（65字內）"}。\n'
+        f"今日數據：{json.dumps(context_payload, ensure_ascii=False)}"
+    )
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
+    body = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {"temperature": 0.65, "responseMimeType": "application/json"},
+    }
+    try:
+        resp = SESSION.post(url, json=body, timeout=20)
+        if resp.status_code == 200:
+            raw_txt = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+            parsed = json.loads(raw_txt)
+            if isinstance(parsed, dict) and parsed.get("headline") and parsed.get("actionPlan"):
+                print(f"[INFO] Generated AI daily notes via Gemini for {date_str}")
+                return parsed
+    except Exception as e:
+        print(f"[WARN] Gemini daily notes skipped (fallback to rule engine): {e}")
+    return None
+
+
+def build_tomorrow_brief(
+    date_str,
+    taiex,
+    inst,
+    margin,
+    futures,
+    breadth,
+    sectors,
+    macro_series,
+    global_markets,
+    top_foreign_buy=None,
+    top_foreign_sell=None,
+    top_trust_buy=None,
+    top_trust_sell=None,
+):
+    """
+    依據當日大盤量價、三大法人、期貨日夜盤、散戶多空比、強弱類股、法人買賣超個股與融資變化，
+    每日動態生成不重複的「明日注意事項」完整解析。
+    """
+    top_foreign_buy = top_foreign_buy or []
+    top_foreign_sell = top_foreign_sell or []
+    top_trust_buy = top_trust_buy or []
+    top_trust_sell = top_trust_sell or []
+
     score = 0.0
-    # 1. 大盤漲跌幅與微台日盤動能 (最高 +-25)
     score += max(-25.0, min(25.0, taiex["changePct"] * 12.0))
-    # 2. 三大法人現貨買賣超 (每 100 億約 +-10 分，最高 +-30)
     score += max(-30.0, min(30.0, inst["total"] * 0.10))
-    # 3. 外資台指期未平倉單日變化 + 水位 (最高 +-20)
     score += max(-12.0, min(12.0, futures["foreignTxDiff"] / 500.0))
     score += max(-8.0, min(8.0, (futures["foreignTxOI"] + 60000) / 5000.0))
-    # 4. 夜盤 / 台積電 ADR 表現 (最高 +-15)
+
     night_pct = futures.get("tmfNightChangePct") or futures.get("txNightChangePct") or 0.0
+    tsm = next((g for g in global_markets if g.get("symbol") == "TSM"), None)
     if night_pct != 0.0:
         score += max(-15.0, min(15.0, night_pct * 12.0))
-    else:
-        tsm = next((g for g in global_markets if g.get("symbol") == "TSM"), None)
-        if tsm:
-            score += max(-12.0, min(12.0, tsm.get("changePct", 0.0) * 5.0))
-    # 5. 騰落家數比 (最高 +-10)
+    elif tsm:
+        score += max(-12.0, min(12.0, tsm.get("changePct", 0.0) * 5.0))
+
     total_b = (breadth["adv"] + breadth["dec"]) or 1
     adv_ratio = breadth["adv"] / total_b
     score += (adv_ratio - 0.5) * 20.0
@@ -1120,45 +1172,33 @@ def build_tomorrow_brief(date_str, taiex, inst, margin, futures, breadth, sector
     else:
         regime = "盤整"
 
-    # 日盤與夜盤狀態描述
-    day_chg = futures.get("tmfChange") or futures.get("txChange") or taiex["change"]
-    day_desc = "微台日盤收漲" if day_chg >= 0 else "微台日盤收跌"
+    mmdd = date_str[5:].replace("-", "/")
+    chg_pts = taiex.get("change", 0.0)
+    turnover = taiex.get("turnoverYi", 0.0)
+    basis = round(futures["txClose"] - taiex["close"], 1) if futures.get("txClose", 0) > 0 else 0.0
+
+    day_desc = f"加權{'收漲' if chg_pts >= 0 else '收跌'} {abs(chg_pts):.0f} 點（成交量 {turnover:,.0f} 億）"
 
     night_chg = futures.get("tmfNightChange") or futures.get("txNightChange") or 0
     night_pct_val = futures.get("tmfNightChangePct") or futures.get("txNightChangePct") or 0.0
     if night_chg != 0:
-        if night_pct_val >= 0.25:
-            night_desc = "夜盤偏強"
-        elif night_pct_val <= -0.25:
-            night_desc = "夜盤偏弱"
-        else:
-            night_desc = "夜盤平盤震盪"
+        night_desc = f"夜盤{'續強' if night_chg > 0 else '拉回'} {night_chg:+d} 點（{night_pct_val:+.2f}%）"
+    elif tsm and tsm.get("changePct", 0) != 0:
+        night_desc = f"台積電 ADR {tsm.get('changePct', 0):+.2f}%"
     else:
-        night_desc = "夜盤尚未收盤"
+        night_desc = f"期貨{'正價差' if basis >= 0 else '逆價差'} {basis:+.1f} 點"
 
-    # 漲跌家數結構與明日操作參考建議
-    breadth_weak = breadth["dec"] > breadth["adv"]
-    if day_chg >= 0 and night_pct_val >= 0.2 and breadth_weak:
-        tactical_hint = f"{day_desc}、{night_desc}，惟漲跌家數偏弱，開高勿追"
-    elif day_chg >= 0 and night_pct_val >= 0.2 and not breadth_weak:
-        tactical_hint = f"{day_desc}、{night_desc}，且多數個股同步走揚，順勢偏多看待"
-    elif day_chg >= 0 and night_pct_val <= -0.2:
-        tactical_hint = f"{day_desc}但{night_desc}，明日開盤恐有回測壓力，切勿急於追價"
-    elif day_chg < 0 and night_pct_val >= 0.25:
-        tactical_hint = f"{day_desc}惟{night_desc}，明日觀察開盤能否站穩轉強"
-    elif day_chg < 0 and night_pct_val <= -0.2:
-        tactical_hint = f"{day_desc}、{night_desc}，且空方家數居多，保守控管部位"
-    else:
-        if breadth_weak and day_chg >= 0:
-            tactical_hint = f"{day_desc}、{night_desc}，指數強於個股（漲跌家數偏弱），開高勿追"
-        elif final_score >= 10:
-            tactical_hint = f"{day_desc}、{night_desc}，籌碼結構偏多，逢回留意強勢族群"
-        elif final_score <= -10:
-            tactical_hint = f"{day_desc}、{night_desc}，籌碼偏空整理，靜待止跌訊號"
-        else:
-            tactical_hint = f"{day_desc}、{night_desc}，多空力道拉鋸，區間操作為宜"
+    sorted_secs = sorted(sectors or [], key=lambda s: s.get("changePct", 0.0), reverse=True)
+    top_secs = [s for s in sorted_secs if s.get("changePct", 0.0) > 0][:2]
+    weak_secs = [s for s in reversed(sorted_secs) if s.get("changePct", 0.0) < 0][:2]
 
-    # 找出前一個交易日的外資台指期未平倉
+    top_sec_str = "、".join(f"{s['name']}({s['changePct']:+.2f}%)" for s in top_secs) if top_secs else "權值電子股"
+    weak_sec_str = "、".join(f"{s['name']}({s['changePct']:+.2f}%)" for s in weak_secs) if weak_secs else "部分傳產族群"
+
+    f_buy_names = "、".join(f"{s['name']}({s['foreignNet']:+,d}張)" for s in top_foreign_buy[:2]) if top_foreign_buy else "無"
+    t_buy_names = "、".join(f"{s['name']}({s['trustNet']:+,d}張)" for s in top_trust_buy[:2]) if top_trust_buy else "無"
+    f_sell_names = "、".join(f"{s['name']}({s['foreignNet']:+,d}張)" for s in top_foreign_sell[:2]) if top_foreign_sell else "無"
+
     prev_records = [m for m in macro_series if m["date"] < date_str and m.get("foreignTxOI", 0) != 0]
     prev_fut = prev_records[-1] if prev_records else None
     prev_date_short = prev_fut["date"][5:].replace("-", "/") if prev_fut else "前日"
@@ -1166,7 +1206,6 @@ def build_tomorrow_brief(date_str, taiex, inst, margin, futures, breadth, sector
     oi_delta = futures["foreignTxOI"] - prev_oi
 
     if futures["foreignTxOI"] < 0:
-        # 淨空單狀態：oi_delta > 0 代表空單減少，oi_delta < 0 代表空單增加
         oi_action = "空單減少" if oi_delta >= 0 else "空單增加"
         oi_abs = abs(oi_delta)
         oi_good = oi_delta >= 0
@@ -1175,7 +1214,6 @@ def build_tomorrow_brief(date_str, taiex, inst, margin, futures, breadth, sector
         oi_abs = abs(oi_delta)
         oi_good = oi_delta >= 0
 
-    # 計算近 30 個交易日融資變化
     margin_valid = [m for m in macro_series if m["date"] <= date_str and m.get("marginBalanceYi", 0) > 0]
     base_30 = margin_valid[-31] if len(margin_valid) >= 31 else (margin_valid[0] if margin_valid else None)
     if base_30 and base_30["date"] != date_str:
@@ -1183,11 +1221,78 @@ def build_tomorrow_brief(date_str, taiex, inst, margin, futures, breadth, sector
         m30_diff = round(margin["marginBalanceYi"] - base_30["marginBalanceYi"], 2)
         m30_count = len(margin_valid) - 1
     else:
-        m30_start_short = date_str[5:].replace("-", "/")
+        m30_start_short = mmdd
         m30_diff = margin["marginChangeYi"]
         m30_count = 1
 
-    mmdd = date_str[5:].replace("-", "/")
+    ai_notes = _generate_gemini_daily_notes(
+        date_str,
+        {
+            "taiex": taiex,
+            "institutions": inst,
+            "futures": {
+                "foreignTxOI": futures["foreignTxOI"],
+                "oiDelta": oi_delta,
+                "nightChange": night_chg,
+                "retailMtxRatio": futures.get("retailMtxRatio"),
+                "retailTmfRatio": futures.get("retailTmfRatio"),
+                "pcrRatio": futures.get("pcrRatio"),
+            },
+            "breadth": breadth,
+            "margin": {"balance": margin["marginBalanceYi"], "dailyChange": margin["marginChangeYi"], "m30Diff": m30_diff},
+            "topSectors": top_secs,
+            "weakSectors": weak_secs,
+            "topForeignBuy": top_foreign_buy[:3],
+            "topTrustBuy": top_trust_buy[:3],
+            "topForeignSell": top_foreign_sell[:3],
+        },
+    )
+
+    breadth_weak = breadth["dec"] > breadth["adv"]
+    if ai_notes:
+        tactical_hint = f"{day_desc}、{night_desc} — {ai_notes['headline']}"
+        sector_focus = ai_notes.get("sectorFocus") or f"資金聚焦 {top_sec_str}；外資買超 {f_buy_names}、投信買超 {t_buy_names}"
+        action_plan = ai_notes["actionPlan"]
+    else:
+        if chg_pts >= 0 and breadth_weak:
+            structure_tag = f"上漲 {breadth['adv']} 家、下跌 {breadth['dec']} 家（拉積盤／權值撐盤）"
+        elif chg_pts >= 0 and not breadth_weak:
+            structure_tag = f"上漲 {breadth['adv']} 家多於下跌 {breadth['dec']} 家（中小型股同步轉強）"
+        elif chg_pts < 0 and breadth_weak:
+            structure_tag = f"下跌 {breadth['dec']} 家居多（盤面賣壓擴散）"
+        else:
+            structure_tag = f"指數回檔但仍有 {breadth['adv']} 家收紅（個股抗跌輪動）"
+
+        tactical_hint = f"{day_desc}、{night_desc}，{structure_tag}"
+
+        sector_focus = (
+            f"資金熱點集中於 {top_sec_str}（弱勢族群：{weak_sec_str}）；"
+            f"外資買超指標 {f_buy_names}、投信加碼 {t_buy_names}，外資調節 {f_sell_names}"
+        )
+
+        retail_tmf = futures.get("retailTmfRatio", 0.0)
+        pcr = futures.get("pcrRatio", 100.0)
+        tips = []
+        if chg_pts >= 0 and breadth_weak:
+            tips.append(f"指數強於個股，若明日開高切勿盲目追價，觀察 {top_secs[0]['name'] if top_secs else '權值股'} 能否帶動漲家數回升")
+        elif chg_pts >= 0 and not breadth_weak:
+            tips.append(f"盤面呈現普漲結構，明日沿五日線偏多操作，留意 {top_secs[0]['name'] if top_secs else '主流族群'} 續航力")
+        elif chg_pts < 0 and night_chg > 0:
+            tips.append(f"日盤回檔但夜盤反彈 {night_chg:+d} 點，明日開盤先看能否站回今日開盤價與量能是否跟上")
+        else:
+            tips.append(f"短線空方佔優，明日開盤先觀望 {weak_secs[0]['name'] if weak_secs else '弱勢族群'} 止跌訊號，保留現金水位")
+
+        if inst["foreign"] > 50 and oi_delta > 0:
+            tips.append(f"外資現貨買超 {inst['foreign']:+.2f} 億且期貨空單減 {oi_abs:,d} 口，土洋偏多共振，逢回可留意法人買超股")
+        elif inst["foreign"] > 0 and inst["trust"] < 0:
+            tips.append(f"外資買超但投信調節 {inst['trust']:+.2f} 億（土洋對作），操作避開投信結帳賣壓股")
+        elif inst["foreign"] < -50 and oi_delta < 0:
+            tips.append(f"外資期現貨同步偏空（空單增 {oi_abs:,d} 口），反彈宜減碼勿急於抄底")
+        else:
+            tips.append(f"微台散戶多空比 {retail_tmf:+.1f}%、選擇權 P/C Ratio {pcr:.1f}%，留意盤中期現貨價差（{basis:+.1f} 點）變化")
+
+        action_plan = "；".join(tips) + "。"
+
     brief = {
         "dateShort": mmdd,
         "score": final_score,
@@ -1200,6 +1305,9 @@ def build_tomorrow_brief(date_str, taiex, inst, margin, futures, breadth, sector
         "m30Count": m30_count,
         "m30StartShort": m30_start_short,
         "m30Diff": m30_diff,
+        "sectorFocus": sector_focus,
+        "actionPlan": action_plan,
+        "aiPowered": bool(ai_notes),
     }
     return final_score, regime, tactical_hint, brief
 
@@ -1233,6 +1341,14 @@ def main():
     futures, foreign_tx_oi_by_date = fetch_taifex_data(date_str)
     intraday, global_markets = fetch_yahoo_market_data()
 
+    liquid_stocks = [s for s in parsed["stocks"].values() if s["volumeLots"] >= 800]
+    top_gainers = sorted(liquid_stocks, key=lambda x: x["changePct"], reverse=True)[:8]
+    top_losers = sorted(liquid_stocks, key=lambda x: x["changePct"])[:8]
+    top_foreign_buy = sorted(liquid_stocks, key=lambda x: x["foreignNet"], reverse=True)[:8]
+    top_foreign_sell = sorted(liquid_stocks, key=lambda x: x["foreignNet"])[:8]
+    top_trust_buy = sorted(liquid_stocks, key=lambda x: x["trustNet"], reverse=True)[:8]
+    top_trust_sell = sorted(liquid_stocks, key=lambda x: x["trustNet"])[:8]
+
     macro_series = ensure_30d_macro_series(db, date_str, margin, futures, foreign_tx_oi_by_date)
     score, regime, ai_summary, tomorrow_brief = build_tomorrow_brief(
         date_str,
@@ -1244,15 +1360,11 @@ def main():
         parsed["sectors"],
         macro_series,
         global_markets,
+        top_foreign_buy=top_foreign_buy,
+        top_foreign_sell=top_foreign_sell,
+        top_trust_buy=top_trust_buy,
+        top_trust_sell=top_trust_sell,
     )
-
-    liquid_stocks = [s for s in parsed["stocks"].values() if s["volumeLots"] >= 800]
-    top_gainers = sorted(liquid_stocks, key=lambda x: x["changePct"], reverse=True)[:8]
-    top_losers = sorted(liquid_stocks, key=lambda x: x["changePct"])[:8]
-    top_foreign_buy = sorted(liquid_stocks, key=lambda x: x["foreignNet"], reverse=True)[:8]
-    top_foreign_sell = sorted(liquid_stocks, key=lambda x: x["foreignNet"])[:8]
-    top_trust_buy = sorted(liquid_stocks, key=lambda x: x["trustNet"], reverse=True)[:8]
-    top_trust_sell = sorted(liquid_stocks, key=lambda x: x["trustNet"])[:8]
 
     history = db.get("history", {})
 

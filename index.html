@@ -296,14 +296,14 @@
       </div>
     </section>
 
-    <!-- 4. Tomorrow's Homework Summary (明日注意事項) -->
+    <!-- 4. Tomorrow's Precautions (明日注意事項 - 每日隨盤勢與籌碼動態更新) -->
     <section id="sec-ai" class="card p-4 sm:p-5">
       <div class="flex items-center justify-between mb-2.5">
         <div class="flex items-center gap-2">
           <span class="text-base">📋</span>
           <h2 class="text-base font-bold text-white tracking-wide">明日注意事項</h2>
         </div>
-        <span class="text-[11px] text-gray-400">盤後籌碼與夜盤連動解析</span>
+        <span id="briefBadge" class="text-[11px] text-indigo-300 bg-indigo-500/10 border border-indigo-400/20 px-2 py-0.5 rounded">每日盤後動態解析</span>
       </div>
 
       <div id="tomorrowBriefBody" class="divide-y divide-white/10 text-xs sm:text-sm text-gray-200 tabular-nums">
@@ -311,11 +311,13 @@
         <div class="py-2.5 leading-relaxed" id="briefLine2">--</div>
         <div class="py-2.5 leading-relaxed" id="briefLine3">--</div>
         <div class="py-2.5 leading-relaxed" id="briefLine4">--</div>
-        <div class="py-2.5 text-gray-300">國際盤延遲報價見下方卡片，開盤前請以券商即時報價為準</div>
+        <div class="py-2.5 leading-relaxed" id="briefLine5">--</div>
+        <div class="py-2.5 leading-relaxed bg-indigo-500/5 px-2.5 rounded-lg my-1 text-indigo-100" id="briefLine6">--</div>
       </div>
 
-      <div class="pt-2 text-[11px] text-gray-500">
-        僅整理公開資料，非投資建議，不推薦任何買賣。
+      <div class="pt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-gray-500">
+        <span>國際盤延遲報價見下方卡片，開盤前請以券商即時報價為準</span>
+        <span>僅整理公開資料，非投資建議，不推薦任何買賣。</span>
       </div>
     </section>
 
@@ -1852,22 +1854,21 @@
       const tx = day.taiex || {};
       const mmdd = (day.date || '').slice(5).replace('-', '/');
 
+      const badgeEl = document.getElementById('briefBadge');
+      if (badgeEl) {
+        const modeTxt = (day.tomorrowBrief && day.tomorrowBrief.aiPowered) ? 'AI 深度解析' : '每日自動更新';
+        badgeEl.textContent = `${mmdd} ${modeTxt}`;
+      }
+
       const b = day.tomorrowBrief || (() => {
         const sc = day.score || 0;
         const reg = sc >= 10 ? '順風' : (sc <= -10 ? '逆風' : '盤整');
-        const dDesc = (tx.change || 0) >= 0 ? '微台日盤收漲' : '微台日盤收跌';
-        const nPct = fut.tmfNightChangePct || fut.txNightChangePct || 0;
-        const nDesc = nPct >= 0.25 ? '夜盤偏強' : (nPct <= -0.25 ? '夜盤偏弱' : '夜盤震盪');
-        const weak = (br.dec || 0) > (br.adv || 0);
-        const hint = (tx.change >= 0 && weak)
-          ? `${dDesc}、${nDesc}，惟漲跌家數偏弱，開高勿追`
-          : `${dDesc}、${nDesc}，留意明日開盤量價變化`;
         const delta = fut.foreignTxDiff || 0;
         return {
           dateShort: mmdd,
           score: sc,
           regime: reg,
-          tacticalHint: hint,
+          tacticalHint: `加權${(tx.change || 0) >= 0 ? '收漲' : '收跌'} ${Math.abs(tx.change || 0).toFixed(0)} 點，上漲 ${br.adv || 0} 家、下跌 ${br.dec || 0} 家`,
           prevDateShort: '前日',
           oiAction: fut.foreignTxOI < 0 ? (delta >= 0 ? '空單減少' : '空單增加') : (delta >= 0 ? '多單增加' : '多單減少'),
           oiDeltaAbs: Math.abs(delta),
@@ -1893,7 +1894,8 @@
       const oiDeltaCls = b.oiGood ? 'tw-up font-semibold' : 'tw-down font-semibold';
       document.getElementById('briefLine3').innerHTML =
         `外資期貨（${mmdd}）：${oiNetLabel} <span class="${colorClass(fut.foreignTxOI)} font-semibold">${(fut.foreignTxOI || 0).toLocaleString('en-US')}口</span>，` +
-        `較${b.prevDateShort}<span class="${oiDeltaCls}">${b.oiAction}${Number(b.oiDeltaAbs || 0).toLocaleString('en-US')}口</span>`;
+        `較${b.prevDateShort}<span class="${oiDeltaCls}">${b.oiAction}${Number(b.oiDeltaAbs || 0).toLocaleString('en-US')}口</span>` +
+        `（微台散戶多空比 <span class="${colorClass(-(fut.retailTmfRatio || 0))} font-semibold">${fmtSign(fut.retailTmfRatio || 0, 1)}%</span>）`;
 
       const m1Act = (mg.marginChangeYi || 0) >= 0 ? '增加' : '減少';
       const m1Cls = (mg.marginChangeYi || 0) >= 0 ? 'tw-up font-semibold' : 'tw-down font-semibold';
@@ -1903,6 +1905,19 @@
         `融資（${mmdd}）：餘額${Number(mg.marginBalanceYi || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}億，` +
         `單日<span class="${m1Cls}">${m1Act}${Math.abs(mg.marginChangeYi || 0).toFixed(2)}億</span>，` +
         `近${b.m30Count}個交易日（${b.m30StartShort}→${mmdd}）<span class="${m30Cls}">${m30Act}${Math.abs(b.m30Diff || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}億</span>`;
+
+      const topSecs = (day.sectors || []).slice().sort((a, b) => (b.changePct || 0) - (a.changePct || 0)).filter(s => (s.changePct || 0) > 0).slice(0, 2);
+      const fallbackSectorText = topSecs.length
+        ? `強勢類股聚焦 ${topSecs.map(s => `${s.name}(${fmtSign(s.changePct, 2)}%)`).join('、')}`
+        : '觀察權值電子與金融族群資金輪動';
+      document.getElementById('briefLine5').innerHTML =
+        `<span class="text-gray-400">族群與指標股（${mmdd}）：</span>${b.sectorFocus || fallbackSectorText}`;
+
+      const fallbackAction = (tx.change >= 0 && (br.dec || 0) > (br.adv || 0))
+        ? '指數強於個股，明日開高勿急於追價，觀察外資買超指標股續航力與成交量能變化。'
+        : '留意明日開盤前 30 分鐘量價結構與期現貨價差方向，順勢操作並嚴設停損。';
+      document.getElementById('briefLine6').innerHTML =
+        `<span class="font-bold text-indigo-300">🎯 明日操作觀察重點：</span>${b.actionPlan || fallbackAction}`;
     }
 
     function renderDay(dateStr) {
