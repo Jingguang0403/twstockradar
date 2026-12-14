@@ -437,12 +437,12 @@ def _parse_twse_bfi_rows(json_obj):
 
 def _reconcile_full_market_twse_inst(ymd, reg_foreign_yi, reg_trust_yi, reg_dealer_yi):
     """
-    比對全市場含鉅額交易之官方/公開彙總口徑 (鉅亨網 TSE01 / Yahoo奇摩股市 ^TWII / 玩股網 WantGoo)，
-    僅在：
-      1. 交易日期完全一致
-      2. 「外資買賣超金額」誤差 <= 0.10 億
-      3. 投信差額在合理鉅額交易範圍內 (|diff| <= 300 億)
-    時，才採納含鉅額交易之投信金額，並強制以 foreign + trust + dealer 重算合計，杜絕欄位錯位。
+    比對全市場含鉅額交易之官方/公開彙總口徑：
+      1. 鉅亨網 cnyes 加權指數 (TWS:TSE01:INDEX) 官方三大法人 API (foreignBuySell / investmentTrustBuySell / dealerBuySell)
+      2. FinMind 台灣加權市場三大法人彙總 API (TaiwanStockTotalInstitutionalInvestors)
+      3. Yahoo 奇摩股市加權指數 (^TWII) 三大法人買賣超
+    僅在交易日期完全一致、且「外資買賣超金額」與證交所一般盤誤差 <= 0.15 億時，才採納含鉅額交易之投信金額，
+    並強制以 foreign + trust + dealer 重算合計。
     """
     dt_obj = datetime.strptime(ymd, "%Y%m%d")
     ymd_dash = dt_obj.strftime("%Y-%m-%d")
@@ -451,17 +451,17 @@ def _reconcile_full_market_twse_inst(ymd, reg_foreign_yi, reg_trust_yi, reg_deal
     mmdd_short = f"{dt_obj.month}/{dt_obj.day}"
 
     browser_headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36",
         "Accept": "application/json, text/html, */*; q=0.8",
         "Accept-Language": "zh-TW,zh;q=0.9,en;q=0.8",
     }
 
     def _validate_candidate(source_name, cand_f, cand_t, cand_d):
-        if abs(cand_f - reg_foreign_yi) > 0.10:
+        if abs(cand_f - reg_foreign_yi) > 0.15:
             return None
         if cand_t == 0.0 or abs(cand_t - reg_trust_yi) > 300.0:
             return None
-        use_d = cand_d if abs(cand_d - reg_dealer_yi) <= 0.15 else reg_dealer_yi
+        use_d = cand_d if abs(cand_d - reg_dealer_yi) <= 0.20 else reg_dealer_yi
         tot = round(reg_foreign_yi + cand_t + use_d, 2)
         print(
             f"[INFO] Reconciled TWSE full institutions via {source_name} ({ymd_dash}): "
@@ -475,14 +475,16 @@ def _reconcile_full_market_twse_inst(ymd, reg_foreign_yi, reg_trust_yi, reg_deal
             "total": tot,
         }
 
-    # 來源 1: 鉅亨網 cnyes 加權指數 (TWS:TSE01:INDEX) 三大法人買賣超彙總 API (含鉅額交易)
+    # 來源 1: 鉅亨網 cnyes 加權指數 (TWS:TSE01:INDEX) 三大法人買賣超 API
+    cnyes_headers = dict(browser_headers)
+    cnyes_headers["Referer"] = "https://www.cnyes.com/"
     cnyes_urls = [
         "https://marketinfo.api.cnyes.com/mi/api/v1/investors/buysell/TWS%3ATSE01%3AINDEX",
         "https://marketinfo.api.cnyes.com/mi/api/v1/investors/buysell/TWS%3A0000%3AINDEX",
     ]
     for cu in cnyes_urls:
         try:
-            resp = SESSION.get(cu, headers=browser_headers, timeout=15, verify=False)
+            resp = SESSION.get(cu, headers=cnyes_headers, timeout=15, verify=False)
             if resp.status_code == 200:
                 cdata = resp.json()
                 rows = cdata.get("data") if isinstance(cdata, dict) else None
@@ -503,11 +505,18 @@ def _reconcile_full_market_twse_inst(ymd, reg_foreign_yi, reg_trust_yi, reg_deal
                         if not matched_date:
                             continue
 
-                        f_raw = parse_float(row.get("foreignNet", row.get("foreign", row.get("fNet", 0))))
-                        t_raw = parse_float(
-                            row.get("trustNet", row.get("trust", row.get("investmentTrustNet", row.get("sitcNet", 0))))
+                        f_raw = parse_float(
+                            row.get("foreignBuySell", row.get("foreignNet", row.get("foreign", row.get("fNet", 0))))
                         )
-                        d_raw = parse_float(row.get("dealerNet", row.get("dealer", row.get("dNet", 0))))
+                        t_raw = parse_float(
+                            row.get(
+                                "investmentTrustBuySell",
+                                row.get("trustBuySell", row.get("trustNet", row.get("investmentTrustNet", row.get("trust", 0)))),
+                            )
+                        )
+                        d_raw = parse_float(
+                            row.get("dealerBuySell", row.get("dealerNet", row.get("dealer", row.get("dNet", 0))))
+                        )
                         if abs(f_raw) > 1e6:
                             f_raw, t_raw, d_raw = f_raw / 1e8, t_raw / 1e8, d_raw / 1e8
                         elif abs(f_raw) > 1e4:
@@ -518,21 +527,61 @@ def _reconcile_full_market_twse_inst(ymd, reg_foreign_yi, reg_trust_yi, reg_deal
         except Exception as e:
             print(f"[WARN] cnyes check skipped ({cu}): {e}")
 
-    # 來源 2: Yahoo 奇摩股市加權指數 (^TWII) 三大法人買賣超 (含鉅額交易)
+    # 來源 2: FinMind 台灣加權市場三大法人彙總 API (TaiwanStockTotalInstitutionalInvestors)
+    try:
+        fm_resp = SESSION.get(
+            "https://api.finmindtrade.com/api/v4/data",
+            params={
+                "dataset": "TaiwanStockTotalInstitutionalInvestors",
+                "start_date": ymd_dash,
+                "end_date": ymd_dash,
+            },
+            headers=browser_headers,
+            timeout=15,
+            verify=False,
+        )
+        if fm_resp.status_code == 200:
+            fm_json = fm_resp.json()
+            fm_rows = fm_json.get("data") if isinstance(fm_json, dict) else None
+            if isinstance(fm_rows, list) and fm_rows:
+                f_ntd = 0.0
+                t_ntd = 0.0
+                d_ntd = 0.0
+                for r in fm_rows:
+                    if str(r.get("date", "")) != ymd_dash:
+                        continue
+                    inv_name = str(r.get("name", ""))
+                    net_val = parse_float(r.get("buy", 0)) - parse_float(r.get("sell", 0))
+                    if inv_name in ("Foreign_Investor", "Foreign_Dealer_Self"):
+                        f_ntd += net_val
+                    elif inv_name == "Investment_Trust":
+                        t_ntd += net_val
+                    elif inv_name in ("Dealer_self", "Dealer_Hedging"):
+                        d_ntd += net_val
+                if f_ntd != 0.0 or t_ntd != 0.0:
+                    valid = _validate_candidate("FinMind", f_ntd / 1e8, t_ntd / 1e8, d_ntd / 1e8)
+                    if valid:
+                        return valid
+    except Exception as e:
+        print(f"[WARN] FinMind institutional check skipped: {e}")
+
+    # 來源 3: Yahoo 奇摩股市加權指數 (^TWII) 三大法人買賣超
     try:
         y_url = "https://tw.stock.yahoo.com/quote/%5ETWII/institutional"
         resp = SESSION.get(y_url, headers=browser_headers, timeout=15, verify=False)
         if resp.status_code == 200 and resp.text:
             html = resp.text
             for pat in [
-                rf'"{ymd_dash}"[^}}]{{0,300}}?"foreign"[^0-9\-]*([\-0-9.]+)[^}}]{{0,200}}?"investmentTrust"[^0-9\-]*([\-0-9.]+)[^}}]{{0,200}}?"dealer"[^0-9\-]*([\-0-9.]+)',
-                rf'"{ymd_slash}"[^}}]{{0,300}}?"foreign"[^0-9\-]*([\-0-9.]+)[^}}]{{0,200}}?"investmentTrust"[^0-9\-]*([\-0-9.]+)[^}}]{{0,200}}?"dealer"[^0-9\-]*([\-0-9.]+)',
+                rf'"{ymd_dash}"[^}}]{{0,350}}?"foreign[^"]*"[^0-9\-]*([\-0-9.]+)[^}}]{{0,250}}?"(?:investment)?[Tt]rust[^"]*"[^0-9\-]*([\-0-9.]+)[^}}]{{0,250}}?"dealer[^"]*"[^0-9\-]*([\-0-9.]+)',
+                rf'"{ymd_slash}"[^}}]{{0,350}}?"foreign[^"]*"[^0-9\-]*([\-0-9.]+)[^}}]{{0,250}}?"(?:investment)?[Tt]rust[^"]*"[^0-9\-]*([\-0-9.]+)[^}}]{{0,250}}?"dealer[^"]*"[^0-9\-]*([\-0-9.]+)',
             ]:
                 m = re.search(pat, html)
                 if m:
                     f_v, t_v, d_v = parse_float(m.group(1)), parse_float(m.group(2)), parse_float(m.group(3))
                     if abs(f_v) > 1e6:
                         f_v, t_v, d_v = f_v / 1e8, t_v / 1e8, d_v / 1e8
+                    elif abs(f_v) > 1e3:
+                        f_v, t_v, d_v = f_v / 1e2, t_v / 1e2, d_v / 1e2
                     valid = _validate_candidate("YahooTW-JSON", f_v, t_v, d_v)
                     if valid:
                         return valid
@@ -552,56 +601,27 @@ def _reconcile_full_market_twse_inst(ymd, reg_foreign_yi, reg_trust_yi, reg_deal
     except Exception as e:
         print(f"[WARN] YahooTW institutional check skipped: {e}")
 
-    # 來源 3: 玩股網 WantGoo 三大法人買賣超彙總 (含鉅額交易)
-    try:
-        wg_headers = dict(browser_headers)
-        wg_headers["Referer"] = "https://www.wantgoo.com/stock/institutional-investors/three-major-institutional-investors"
-        wg_headers["X-Requested-With"] = "XMLHttpRequest"
-        resp = SESSION.get(
-            "https://www.wantgoo.com/stock/institutional-investors/three-major-institutional-investors-data",
-            headers=wg_headers,
-            timeout=15,
-            verify=False,
-        )
-        if resp.status_code == 200:
-            wdata = resp.json()
-            if isinstance(wdata, list):
-                for row in wdata:
-                    if not isinstance(row, dict):
-                        continue
-                    d_str = str(row.get("date", row.get("tradeDate", ""))).replace("/", "-")
-                    if ymd_dash in d_str or ymd in d_str:
-                        f_v = parse_float(row.get("foreign", row.get("foreignNet", 0)))
-                        t_v = parse_float(row.get("trust", row.get("investmentTrust", row.get("trustNet", 0))))
-                        d_v = parse_float(row.get("dealer", row.get("dealerNet", 0)))
-                        if abs(f_v) > 1e6:
-                            f_v, t_v, d_v = f_v / 1e8, t_v / 1e8, d_v / 1e8
-                        valid = _validate_candidate("WantGoo", f_v, t_v, d_v)
-                        if valid:
-                            return valid
-    except Exception as e:
-        print(f"[WARN] WantGoo institutional check skipped: {e}")
-
     return None
 
 
 def fetch_twse_block_institutions(ymd):
     """
     抓取證交所「鉅額交易三大法人買賣金額統計表 (BFIAUU)」
-    帶入完整瀏覽器 AJAX 標頭 (Referer + X-Requested-With) 與 OpenAPI 備援。
+    與 BFI82U 相同，需傳入 dayDate + type=day 參數，並帶入完整瀏覽器 AJAX 標頭。
     """
     twse_headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36",
         "Accept": "application/json, text/javascript, */*; q=0.01",
         "Accept-Language": "zh-TW,zh;q=0.9,en;q=0.8",
         "Referer": "https://www.twse.com.tw/zh/trading/block/bfiauu.html",
         "X-Requested-With": "XMLHttpRequest",
     }
     endpoints = [
+        ("https://www.twse.com.tw/rwd/zh/block/BFIAUU", {"response": "json", "dayDate": ymd, "type": "day"}),
+        ("https://www.twse.com.tw/rwd/zh/trading/block/BFIAUU", {"response": "json", "dayDate": ymd, "type": "day"}),
         ("https://www.twse.com.tw/rwd/zh/block/BFIAUU", {"response": "json", "date": ymd}),
         ("https://www.twse.com.tw/rwd/zh/block/BFIAUU", {"response": "json", "dayDate": ymd}),
-        ("https://www.twse.com.tw/rwd/zh/afterTrading/BFIAUU", {"response": "json", "date": ymd}),
-        ("https://www.twse.com.tw/block/BFIAUU", {"response": "json", "date": ymd}),
+        ("https://www.twse.com.tw/rwd/zh/afterTrading/BFIAUU", {"response": "json", "dayDate": ymd, "type": "day"}),
     ]
     for url, params in endpoints:
         try:
@@ -612,7 +632,7 @@ def fetch_twse_block_institutions(ymd):
                     parsed = _parse_twse_bfi_rows(data)
                     if parsed["ok"]:
                         print(
-                            f"[INFO] TWSE BFIAUU block trades matched ({url}): "
+                            f"[INFO] TWSE BFIAUU block trades matched ({url} {params}): "
                             f"foreign={round((parsed['foreignMain'] + parsed['foreignDealer']) / 1e8, 2)}, "
                             f"trust={round(parsed['trust'] / 1e8, 2)}, "
                             f"dealer={round((parsed['dealerSelf'] + parsed['dealerHedge']) / 1e8, 2)}"
@@ -1333,7 +1353,7 @@ def _generate_gemini_daily_notes(date_str, context_payload):
 
     body = {
         "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.65, "maxOutputTokens": 600},
+        "generationConfig": {"temperature": 0.65, "maxOutputTokens": 1500},
     }
     headers = {
         "Content-Type": "application/json",
