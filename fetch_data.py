@@ -354,6 +354,42 @@ def parse_twse_mi_index(mi_data, industry_map):
     }
 
 
+def enrich_etf_close_prices(ymd, all_close_prices):
+    """
+    MI_INDEX (ALLBUT0999) 僅包含一般股票，不含 00xx ETF；
+    透過 MI_INDEX (type=0099P) 與 STOCK_DAY_ALL 補齊所有 00 開頭 ETF 收盤價，
+    確保投信在 ETF 上的鉅額申贖/轉倉 (TWT44U - T86) 能精準換算成交金額。
+    """
+    before_cnt = len(all_close_prices)
+    etf_mi = get_json(
+        "https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX",
+        params={"response": "json", "date": ymd, "type": "0099P"},
+        sleep_after=0.8,
+    )
+    if isinstance(etf_mi, dict) and etf_mi.get("stat") == "OK":
+        for t in etf_mi.get("tables", []):
+            if "每日收盤行情" in t.get("title", ""):
+                for r in t.get("data", []):
+                    if not r or len(r) < 9:
+                        continue
+                    c_code = str(r[0]).strip()
+                    c_px = parse_float(r[8])
+                    if c_code and c_px > 0:
+                        all_close_prices[c_code] = c_px
+
+    if len(all_close_prices) == before_cnt:
+        day_all = get_json("https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL", sleep_after=0.5)
+        if isinstance(day_all, list):
+            for row in day_all:
+                c_code = str(row.get("Code", "")).strip()
+                c_px = parse_float(row.get("ClosingPrice"))
+                if c_code and c_px > 0 and c_code not in all_close_prices:
+                    all_close_prices[c_code] = c_px
+
+    print(f"[INFO] Enriched close prices for ETFs: {before_cnt} -> {len(all_close_prices)} securities.")
+    return all_close_prices
+
+
 def _extract_name_and_diff_from_dict(row_dict):
     """相容 TWSE / TPEx OpenAPI 中英文欄位名稱"""
     name = ""
@@ -517,7 +553,8 @@ def _reconcile_full_market_twse_inst(ymd, reg_foreign_yi, reg_trust_yi, reg_deal
                     if valid:
                         return valid
 
-            for row_html in re.findall(r"<(?:tr|li)[^>]*>(.*?)</(?:tr|li)>", html, flags=re.S | re.I):
+            clean_html = re.sub(r"<!--.*?-->", "", html, flags=re.S)
+            for row_html in re.findall(r"<(?:tr|li)[^>]*>(.*?)</(?:tr|li)>", clean_html, flags=re.S | re.I):
                 leaf_texts = [
                     re.sub(r"\s+", "", t)
                     for t in re.findall(r"<[^<>]+>([^<>]+)</[^<>]+>", row_html)
@@ -533,6 +570,7 @@ def _reconcile_full_market_twse_inst(ymd, reg_foreign_yi, reg_trust_yi, reg_deal
         print(f"[WARN] YahooTW institutional check skipped: {e}")
 
     # 來源 B: HiStock 三大法人買賣超彙總表 (含鉅額交易)
+    roc_slash = f"{dt_obj.year - 1911}/{dt_obj.strftime('%m/%d')}"
     try:
         hs_headers = dict(browser_headers)
         hs_headers["Referer"] = "https://histock.tw/"
@@ -543,8 +581,9 @@ def _reconcile_full_market_twse_inst(ymd, reg_foreign_yi, reg_trust_yi, reg_deal
                     re.sub(r"\s+", "", re.sub(r"<[^>]+>", "", c))
                     for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", tr, flags=re.S | re.I)
                 ]
-                if len(cells) >= 6 and any(d_tok in cells[0] for d_tok in (ymd_slash, ymd_dash, mmdd_slash, mmdd_short)):
-                    nums = [parse_float(c) for c in cells[1:] if re.match(r"^[\+\-]?[\d,]+(?:\.\d+)?$", c)]
+                if len(cells) >= 4 and any(d_tok in cells[0] for d_tok in (ymd_slash, ymd_dash, roc_slash, mmdd_slash, mmdd_short)):
+                    cleaned_cells = [re.sub(r"[億萬元]$", "", c) for c in cells[1:]]
+                    nums = [parse_float(c) for c in cleaned_cells if re.match(r"^[\+\-]?[\d,]+(?:\.\d+)?$", c)]
                     if len(nums) >= 5:
                         valid = _validate_candidate("HiStock", nums[0], nums[1], nums[4])
                         if valid:
@@ -609,10 +648,11 @@ def fetch_twse_block_institutions(ymd):
     }
     endpoints = [
         ("https://www.twse.com.tw/rwd/zh/block/BFIAUU", {"response": "json", "dayDate": ymd, "type": "day"}),
+        ("https://www.twse.com.tw/rwd/zh/block/BFIAUU", {"response": "json", "date": ymd, "type": "day"}),
+        ("https://www.twse.com.tw/rwd/zh/block/BFIAUU", {"response": "json", "dayDate": ymd, "selectType": "day"}),
         ("https://www.twse.com.tw/rwd/zh/block/BFIAUU", {"response": "json", "date": ymd, "selectType": "day"}),
         ("https://www.twse.com.tw/rwd/zh/fund/BFIAUU", {"response": "json", "dayDate": ymd, "type": "day"}),
         ("https://www.twse.com.tw/rwd/zh/block/BFIAUU", {"response": "json", "date": ymd}),
-        ("https://www.twse.com.tw/rwd/zh/afterTrading/BFIAUU", {"response": "json", "dayDate": ymd, "type": "day"}),
     ]
     for url, params in endpoints:
         try:
@@ -714,7 +754,7 @@ def fetch_twse_stock_institutions(ymd, stocks, all_close_prices=None, inst_summa
       - 第 3 層（備援保底）：若 TWT44U 亦無差額，則呼叫公開全市場彙總校準。
     """
     url = "https://www.twse.com.tw/rwd/zh/fund/T86"
-    data = get_json(url, params={"response": "json", "date": ymd, "selectType": "ALLBUT0999"}, sleep_after=1.0)
+    data = get_json(url, params={"response": "json", "date": ymd, "selectType": "ALL"}, sleep_after=1.0)
     t86_trust_shares = {}
     fields, rows = _extract_twse_fields_and_rows(data)
     if rows:
@@ -1704,6 +1744,7 @@ def main():
     db = load_existing_data()
     industry_map = fetch_company_industry_map()
     parsed = parse_twse_mi_index(mi_data, industry_map)
+    enrich_etf_close_prices(ymd, parsed["allClosePrices"])
     inst = fetch_twse_institutions(ymd)
     fetch_twse_stock_institutions(ymd, parsed["stocks"], parsed.get("allClosePrices"), inst)
     margin = fetch_twse_margin(ymd)
