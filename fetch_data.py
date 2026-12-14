@@ -437,7 +437,8 @@ def _parse_twse_bfi_rows(json_obj):
 
 def _reconcile_full_market_twse_inst(ymd, reg_foreign_yi, reg_trust_yi, reg_dealer_yi):
     """
-    比對全市場含鉅額交易之公開彙總口徑（鉅亨網 cnyes / HiStock / Yahoo奇摩股市），
+    比對全市場含鉅額交易之公開彙總口徑（鉅亨網 cnyes / HiStock / Yahoo奇摩股市 / 玩股網），
+    自動偵測各網站數值單位（元 / 千元 / 萬元 / 百萬元 / 億元），
     僅在交易日期一致、且「外資買賣超金額」與證交所一般盤誤差 <= 0.15 億時才採納，
     並強制以 foreign + trust + dealer 重算合計。
     """
@@ -449,20 +450,32 @@ def _reconcile_full_market_twse_inst(ymd, reg_foreign_yi, reg_trust_yi, reg_deal
     target_noon_ts = datetime(dt_obj.year, dt_obj.month, dt_obj.day, 12, 0, 0, tzinfo=TST).timestamp()
 
     browser_headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
         "Accept": "application/json, text/html, */*; q=0.8",
         "Accept-Language": "zh-TW,zh;q=0.9,en;q=0.8",
     }
 
-    def _validate_candidate(source_name, cand_f, cand_t, cand_d):
-        if abs(cand_f - reg_foreign_yi) > 0.15:
+    def _validate_candidate(source_name, raw_f, raw_t, raw_d):
+        if raw_f == 0.0 or raw_t == 0.0:
             return None
+        # 自動匹配單位比例：億元(1.0)、百萬元(1e-2)、萬元(1e-4)、千元(1e-5)、元(1e-8)
+        matched_scale = None
+        for scale in (1.0, 1e-2, 1e-4, 1e-5, 1e-8):
+            if abs(raw_f * scale - reg_foreign_yi) <= 0.15:
+                matched_scale = scale
+                break
+        if matched_scale is None:
+            return None
+
+        cand_t = raw_t * matched_scale
+        cand_d = raw_d * matched_scale
         if cand_t == 0.0 or abs(cand_t - reg_trust_yi) > 300.0:
             return None
-        use_d = cand_d if abs(cand_d - reg_dealer_yi) <= 0.20 else reg_dealer_yi
+
+        use_d = cand_d if abs(cand_d - reg_dealer_yi) <= 0.25 else reg_dealer_yi
         tot = round(reg_foreign_yi + cand_t + use_d, 2)
         print(
-            f"[INFO] Reconciled TWSE full institutions via {source_name} ({ymd_dash}): "
+            f"[INFO] Reconciled TWSE full institutions via {source_name} ({ymd_dash}, scale={matched_scale}): "
             f"foreign={reg_foreign_yi}, trust={round(cand_t, 2)} (reg={reg_trust_yi}), "
             f"dealer={round(use_d, 2)}, total={tot}"
         )
@@ -496,7 +509,7 @@ def _reconcile_full_market_twse_inst(ymd, reg_foreign_yi, reg_trust_yi, reg_deal
                         matched_date = False
                         if isinstance(d_val, (int, float)) and d_val > 1e8:
                             ts_sec = float(d_val) / 1000.0 if d_val > 1e11 else float(d_val)
-                            matched_date = (abs(ts_sec - target_noon_ts) <= 18 * 3600)
+                            matched_date = (abs(ts_sec - target_noon_ts) <= 20 * 3600)
                         else:
                             d_str = str(d_val).replace("/", "-")
                             matched_date = (ymd_dash in d_str or ymd in d_str)
@@ -515,13 +528,12 @@ def _reconcile_full_market_twse_inst(ymd, reg_foreign_yi, reg_trust_yi, reg_deal
                         d_raw = parse_float(
                             row.get("dealerBuySell", row.get("dealerNet", row.get("dealer", row.get("dNet", 0))))
                         )
-                        if abs(f_raw) > 1e6:
-                            f_raw, t_raw, d_raw = f_raw / 1e8, t_raw / 1e8, d_raw / 1e8
-                        elif abs(f_raw) > 1e4:
-                            f_raw, t_raw, d_raw = f_raw / 1e4, t_raw / 1e4, d_raw / 1e4
+                        print(f"[INFO] cnyes candidate row ({ymd_dash}): f_raw={f_raw}, t_raw={t_raw}, d_raw={d_raw}")
                         valid = _validate_candidate("cnyes", f_raw, t_raw, d_raw)
                         if valid:
                             return valid
+            else:
+                print(f"[WARN] cnyes HTTP {resp.status_code} ({cu})")
         except Exception as e:
             print(f"[WARN] cnyes check skipped ({cu}): {e}")
 
@@ -534,10 +546,13 @@ def _reconcile_full_market_twse_inst(ymd, reg_foreign_yi, reg_trust_yi, reg_deal
                     re.sub(r"\s+", "", re.sub(r"<[^>]+>", "", c))
                     for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", tr, flags=re.S | re.I)
                 ]
-                if len(cells) >= 5 and any(d_tok in cells[0] for d_tok in (ymd_slash, ymd_dash, mmdd_slash, mmdd_short)):
-                    valid = _validate_candidate("HiStock", parse_float(cells[1]), parse_float(cells[2]), parse_float(cells[3]))
-                    if valid:
-                        return valid
+                if len(cells) >= 4 and any(d_tok in cells[0] for d_tok in (ymd_slash, ymd_dash, mmdd_slash, mmdd_short)):
+                    nums = [parse_float(c) for c in cells[1:6] if re.search(r"\d", c)]
+                    print(f"[INFO] HiStock candidate row ({cells[0]}): nums={nums}")
+                    if len(nums) >= 3:
+                        valid = _validate_candidate("HiStock", nums[0], nums[1], nums[2])
+                        if valid:
+                            return valid
     except Exception as e:
         print(f"[WARN] HiStock check skipped: {e}")
 
@@ -554,10 +569,7 @@ def _reconcile_full_market_twse_inst(ymd, reg_foreign_yi, reg_trust_yi, reg_deal
                 m = re.search(pat, html)
                 if m:
                     f_v, t_v, d_v = parse_float(m.group(1)), parse_float(m.group(2)), parse_float(m.group(3))
-                    if abs(f_v) > 1e6:
-                        f_v, t_v, d_v = f_v / 1e8, t_v / 1e8, d_v / 1e8
-                    elif abs(f_v) > 1e3:
-                        f_v, t_v, d_v = f_v / 1e2, t_v / 1e2, d_v / 1e2
+                    print(f"[INFO] YahooTW-JSON candidate ({ymd_dash}): f={f_v}, t={t_v}, d={d_v}")
                     valid = _validate_candidate("YahooTW-JSON", f_v, t_v, d_v)
                     if valid:
                         return valid
@@ -585,16 +597,17 @@ def fetch_twse_block_institutions(ymd):
     抓取證交所「鉅額交易三大法人買賣金額統計表 (BFIAUU)」
     """
     twse_headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
         "Accept": "application/json, text/javascript, */*; q=0.01",
         "Accept-Language": "zh-TW,zh;q=0.9,en;q=0.8",
         "Referer": "https://www.twse.com.tw/zh/trading/block/bfiauu.html",
         "X-Requested-With": "XMLHttpRequest",
     }
     endpoints = [
+        ("https://www.twse.com.tw/rwd/zh/block/BFIAUU", {"response": "json", "date": ymd, "selectType": "day"}),
+        ("https://www.twse.com.tw/rwd/zh/fund/BFIAUU", {"response": "json", "dayDate": ymd, "type": "day"}),
         ("https://www.twse.com.tw/rwd/zh/block/BFIAUU", {"response": "json", "dayDate": ymd, "type": "day"}),
         ("https://www.twse.com.tw/rwd/zh/block/BFIAUU", {"response": "json", "date": ymd}),
-        ("https://www.twse.com.tw/rwd/zh/block/BFIAUU", {"response": "json", "dayDate": ymd}),
         ("https://www.twse.com.tw/rwd/zh/afterTrading/BFIAUU", {"response": "json", "dayDate": ymd, "type": "day"}),
     ]
     for url, params in endpoints:
@@ -623,8 +636,8 @@ def fetch_twse_institutions(ymd):
     """
     抓取集中市場三大法人買賣金額統計：
     1. 證交所一般交易 (BFI82U)
-    2. 證交所鉅額交易 (BFIAUU) 或全市場彙總校準
-    3. 若前兩者未取得鉅額明細，由 fetch_twse_stock_institutions 透過官方 TWT44U vs T86 股數差額補計
+    2. 證交所鉅額交易 (BFIAUU) 或全市場彙總校準（含鉅額交易）
+    3. 強制以 foreign + trust + dealer 計算 total，保證帳目絕對一致
     """
     res = {
         "foreign": 0.0,
@@ -685,7 +698,7 @@ def fetch_twse_institutions(ymd):
             res["_fullMarketMatched"] = True
 
     print(
-        f"[INFO] TWSE Institutions stage-1 (Yi): "
+        f"[INFO] TWSE Institutions final (Yi): "
         f"foreign={res['foreign']}, trust={res['trust']}, "
         f"dealer={res['dealer']} (self={res['dealerSelf']}, hedge={res['dealerHedge']}), "
         f"total={res['total']}, fullMatched={res['_fullMarketMatched']}"
@@ -694,14 +707,9 @@ def fetch_twse_institutions(ymd):
 
 
 def fetch_twse_stock_institutions(ymd, stocks, all_close_prices=None, inst_summary=None):
-    """
-    抓取個股三大法人買賣超日報 (T86, selectType=ALLBUT0999 已完整包含 00 開頭 ETF 與一般股票)；
-    若前階段尚未取得鉅額交易，則直接比對證交所官方「投信買賣超彙總表 (TWT44U，含盤後及鉅額交易)」
-    與 T86 一般盤之逐檔股數差額 × 當日收盤價，精準補計投信鉅額交易金額（例如 -9.83 億）。
-    """
+    """抓取個股三大法人買賣超日報 (T86) 並寫入 stocks 字典"""
     url = "https://www.twse.com.tw/rwd/zh/fund/T86"
     data = get_json(url, params={"response": "json", "date": ymd, "selectType": "ALLBUT0999"}, sleep_after=1.0)
-    t86_trust_shares = {}
     if data and data.get("stat") == "OK":
         fields = data.get("fields", [])
         idx_foreign = next((i for i, f in enumerate(fields) if "外陸資買賣超股數" in f), 4)
@@ -712,13 +720,11 @@ def fetch_twse_stock_institutions(ymd, stocks, all_close_prices=None, inst_summa
 
         for r in data.get("data", []):
             code = str(r[0]).strip()
-            t_sh = parse_float(r[idx_trust])
-            t86_trust_shares[code] = t_sh
             if code in stocks:
                 f_main = parse_float(r[idx_foreign]) / 1000.0
                 f_dlr = parse_float(r[idx_foreign_dealer]) / 1000.0 if idx_foreign_dealer < len(r) else 0.0
                 f_lots = int(round(f_main + f_dlr))
-                t_lots = int(round(t_sh / 1000.0))
+                t_lots = int(round(parse_float(r[idx_trust]) / 1000.0))
                 d_lots = int(round(parse_float(r[idx_dealer]) / 1000.0))
                 tot_lots = int(round(parse_float(r[idx_total]) / 1000.0)) if idx_total >= 0 else (f_lots + t_lots + d_lots)
                 stocks[code]["foreignNet"] = f_lots
@@ -727,51 +733,6 @@ def fetch_twse_stock_institutions(ymd, stocks, all_close_prices=None, inst_summa
                 stocks[code]["totalInstNet"] = tot_lots
 
     if inst_summary is not None:
-        if not inst_summary.get("_fullMarketMatched") and all_close_prices and t86_trust_shares:
-            twt44 = get_json(
-                "https://www.twse.com.tw/rwd/zh/fund/TWT44U",
-                params={"response": "json", "date": ymd},
-                sleep_after=1.0,
-            )
-            if twt44 and twt44.get("stat") == "OK" and twt44.get("data"):
-                f44 = twt44.get("fields", [])
-                idx_c = next((i for i, f in enumerate(f44) if "代號" in f), 1)
-                idx_net = next((i for i, f in enumerate(f44) if "買賣超股數" in f), len(f44) - 1)
-                block_ntd_delta = 0.0
-                diff_items = []
-                for r in twt44["data"]:
-                    if len(r) <= max(idx_c, idx_net):
-                        continue
-                    code = str(r[idx_c]).strip()
-                    close_px = all_close_prices.get(code, 0.0)
-                    if not code or close_px <= 0:
-                        continue
-                    full_sh = parse_float(r[idx_net])
-                    reg_sh = t86_trust_shares.get(code, 0.0)
-                    diff_sh = full_sh - reg_sh
-                    if abs(diff_sh) >= 100:
-                        delta_val = diff_sh * close_px
-                        block_ntd_delta += delta_val
-                        diff_items.append(f"{code}:{round(delta_val / 1e8, 2):+.2f}Yi")
-                        if code in stocks:
-                            diff_lots = int(round(diff_sh / 1000.0))
-                            if diff_lots != 0:
-                                stocks[code]["trustNet"] += diff_lots
-                                stocks[code]["totalInstNet"] += diff_lots
-
-                if abs(block_ntd_delta) >= 1e5:
-                    adj_trust_ntd = inst_summary["_rawTrustNtd"] + block_ntd_delta
-                    inst_summary["trust"] = round(adj_trust_ntd / 1e8, 2)
-                    inst_summary["total"] = round(
-                        inst_summary["foreign"] + inst_summary["trust"] + inst_summary["dealer"], 2
-                    )
-                    print(
-                        f"[INFO] Reconciled TWSE Trust via official TWT44U-T86 block delta ({round(block_ntd_delta / 1e8, 2):+.2f} Yi, "
-                        f"items={diff_items[:8]}): trust={inst_summary['trust']}, total={inst_summary['total']}"
-                    )
-            else:
-                print(f"[WARN] TWT44U returned no data for {ymd}: stat={twt44.get('stat') if isinstance(twt44, dict) else None}")
-
         for tmp_k in ("_rawForeignNtd", "_rawTrustNtd", "_rawDealerNtd", "_fullMarketMatched"):
             inst_summary.pop(tmp_k, None)
 
