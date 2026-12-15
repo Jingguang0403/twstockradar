@@ -523,8 +523,8 @@ def fetch_wearn_nonblock_trust(ymd):
 def fetch_twse_institutions(ymd):
     """
     抓取集中市場三大法人買賣金額統計，顯示非鉅額交易口徑。
-    BFI82U 最終值含鉅額交易，且鉅額明細沒有投資人身分，不能直接拆出投信淨額。
-    投信欄改採非鉅額三大法人日彙總，避免把鉅額交易混入現貨欄。
+    TWSE 的 BFI82U 報表本身不含鉅額交易；投信欄採用非鉅額日彙總來源，
+    以符合官方報表顯示到 0.01 億元的數字。各欄顯示值的合計也用來產生總計。
     """
     res = {
         "foreign": 0.0,
@@ -579,8 +579,9 @@ def fetch_twse_institutions(ymd):
     res["dealerSelf"] = to_yi_display(total_d_self)
     res["dealerHedge"] = to_yi_display(total_d_hedge)
     res["dealer"] = round(total_dealer / 1e8, 2)
-    # 官方三大法人合計不含外資自營商；合計與畫面各欄的顯示精度一致。
-    res["total"] = round(res["foreignMain"] + res["trust"] + res["dealer"], 2)
+    # Total must add up to the three figures actually shown on the page.
+    # Summing hidden subcategories before rounding can create a 0.01 億 mismatch.
+    res["total"] = round(res["foreign"] + res["trust"] + res["dealer"], 2)
 
     print(
         f"[INFO] TWSE Institutions (Yi): "
@@ -1500,7 +1501,7 @@ def build_tomorrow_brief(
     turnover = taiex.get("turnoverYi", 0.0)
     basis = round(futures["txClose"] - taiex["close"], 1) if futures.get("txClose", 0) > 0 else 0.0
 
-    day_desc = f"加權{'收漲' if chg_pts >= 0 else '收跌'} {abs(chg_pts):.0f} 點（成交量 {turnover:,.0f} 億）"
+    day_desc = f"加權{'收漲' if chg_pts >= 0 else '收跌'} {abs(chg_pts):.0f} 點（成交值 {turnover:,.0f} 億元）"
 
     night_chg = futures.get("tmfNightChange") or futures.get("txNightChange") or 0
     night_pct_val = futures.get("tmfNightChangePct") or futures.get("txNightChangePct") or 0.0
