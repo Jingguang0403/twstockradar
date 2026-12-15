@@ -331,7 +331,7 @@
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 class="text-sm font-bold text-white">產業類股資金熱力圖（點擊族群可篩選成分股）</h2>
-          <p class="text-[11px] text-gray-400 mt-0.5">依當日成交金額排序，顯示類股漲跌幅與大盤成交比重</p>
+          <p class="text-[11px] text-gray-400 mt-0.5">依上市個股成交金額排序；漲跌幅為類股指數，成交比重以可分類上市個股成交額計算</p>
         </div>
         <button id="clearSectorFilterBtn" class="hidden text-xs px-2.5 py-1 rounded bg-white/10 hover:bg-white/20 text-gray-200 transition">
           清除族群篩選 ✕
@@ -2144,7 +2144,7 @@
         btn.innerHTML = `
           <div class="text-xs font-bold text-white truncate">${sec.name}</div>
           <div class="text-xs font-extrabold tabular-nums mt-1 ${colorClass(pct)}">${fmtSign(pct, 2)}%</div>
-          <div class="text-[10px] text-gray-400 tabular-nums mt-0.5">比重 ${sec.sharePct.toFixed(1)}%</div>
+          <div class="text-[10px] text-gray-400 tabular-nums mt-0.5">個股比重 ${sec.sharePct.toFixed(1)}%</div>
         `;
         btn.addEventListener('click', () => filterBySector(sec.name));
         grid.appendChild(btn);
@@ -2157,21 +2157,21 @@
       document.getElementById('clearSectorFilterBtn').classList.remove('hidden');
       const box = document.getElementById('sectorStocksBox');
       box.classList.remove('hidden');
-      document.getElementById('sectorStocksTitle').textContent = `【${sectorName}】成分股籌碼一覽`;
-
       const listEl = document.getElementById('sectorStocksList');
       listEl.innerHTML = '';
       const matched = Object.values(currentDay.stocks || {})
         .filter(s => s.sector === sectorName)
-        .sort((a, b) => b.turnoverYi - a.turnoverYi)
-        .slice(0, 16);
+        .sort((a, b) => b.turnoverYi - a.turnoverYi);
+      const shown = matched.slice(0, 16);
+      document.getElementById('sectorStocksTitle').textContent =
+        `【${sectorName}】成分股共 ${matched.length} 檔，顯示成交額前 ${shown.length} 檔`;
 
-      if (!matched.length) {
+      if (!shown.length) {
         listEl.innerHTML = '<div class="text-xs text-gray-500 col-span-full">該族群暫無成交量達標個股</div>';
         return;
       }
 
-      matched.forEach(st => {
+      shown.forEach(st => {
         const card = document.createElement('button');
         card.className = 'p-2.5 rounded-lg bg-[#0B0F19] hover:bg-white/5 border border-white/10 text-left flex items-center justify-between transition';
         card.innerHTML = `
