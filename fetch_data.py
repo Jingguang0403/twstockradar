@@ -10,6 +10,7 @@
 """
 
 import csv
+import html
 import io
 import json
 import os
@@ -487,30 +488,32 @@ def _parse_twse_bfi_rows(json_obj):
     return out
 
 
-def fetch_twse_block_institutions(ymd):
-    """讀取 TWSE BFIAUU 鉅額交易金額，供三大法人非鉅額口徑扣除使用。"""
-    url = "https://www.twse.com.tw/rwd/zh/block/BFIAUU"
-    params_to_try = (
-        {"response": "json", "dayDate": ymd, "type": "day"},
-        {"response": "json", "date": ymd, "type": "day"},
-        {"response": "json", "dayDate": ymd, "selectType": "day"},
-        {"response": "json", "date": ymd, "selectType": "day"},
-        {"response": "json", "date": ymd},
-    )
-    for params in params_to_try:
-        data = get_json(url, params=params, retries=1, sleep_after=0)
-        parsed = _parse_twse_bfi_rows(data)
-        if parsed["ok"]:
-            return parsed
-        time.sleep(0.25)
-    return _parse_twse_bfi_rows(None)
+def fetch_wearn_nonblock_trust(ymd):
+    """讀取非鉅額三大法人日表的投信金額；回傳單位為億元。"""
+    dt_obj = datetime.strptime(ymd, "%Y%m%d")
+    roc_date = f"{dt_obj.year - 1911}/{dt_obj.month:02d}/{dt_obj.day:02d}"
+    url = "https://stock.wearn.com/fundthree.asp"
+    try:
+        resp = SESSION.get(url, headers={"Referer": "https://stock.wearn.com/"}, timeout=20, verify=False)
+        if resp.status_code != 200 or not resp.text:
+            return None
+        for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", resp.text, flags=re.S | re.I):
+            cells = [
+                re.sub(r"\s+", "", html.unescape(re.sub(r"<[^>]+>", "", cell)))
+                for cell in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", tr, flags=re.S | re.I)
+            ]
+            if len(cells) >= 4 and cells[0] == roc_date:
+                return parse_float(cells[1])
+    except Exception as e:
+        print(f"[WARN] Wearn non-block trust lookup failed ({ymd}): {e}")
+    return None
 
 
 def fetch_twse_institutions(ymd):
     """
     抓取集中市場三大法人買賣金額統計，顯示非鉅額交易口徑。
-    BFI82U 是含鉅額交易的最終統計；用 BFIAUU 扣除鉅額交易淨額，
-    才能得到一般、零股及盤後定價的法人買賣超，避免把鉅額交易混入現貨欄。
+    BFI82U 最終值含鉅額交易，且鉅額明細沒有投資人身分，不能直接拆出投信淨額。
+    投信欄改採非鉅額三大法人日彙總，避免把鉅額交易混入現貨欄。
     """
     res = {
         "foreign": 0.0,
@@ -525,7 +528,7 @@ def fetch_twse_institutions(ymd):
         "_rawTrustNtd": 0.0,
         "_rawDealerNtd": 0.0,
         "_fullMarketMatched": True,
-        "_reconcileSource": "TWSE_BFI82U_minus_BFIAUU",
+        "_reconcileSource": "TWSE_BFI82U_plus_Wearn_nonblock_trust",
     }
 
     reg_data = get_json(
@@ -537,16 +540,17 @@ def fetch_twse_institutions(ymd):
     if not reg["ok"]:
         return res
 
-    block = fetch_twse_block_institutions(ymd)
-    if not block["ok"]:
-        print(f"[WARN] BFIAUU block data unavailable for {ymd}; using BFI82U total as returned")
-        block = {key: 0.0 for key in ("foreignMain", "foreignDealer", "trust", "dealerSelf", "dealerHedge")}
-
-    total_f_main = reg["foreignMain"] - block["foreignMain"]
-    total_f_dlr = reg["foreignDealer"] - block["foreignDealer"]
-    total_trust = reg["trust"] - block["trust"]
-    total_d_self = reg["dealerSelf"] - block["dealerSelf"]
-    total_d_hedge = reg["dealerHedge"] - block["dealerHedge"]
+    total_f_main = reg["foreignMain"]
+    total_f_dlr = reg["foreignDealer"]
+    total_trust = reg["trust"]
+    total_d_self = reg["dealerSelf"]
+    total_d_hedge = reg["dealerHedge"]
+    nonblock_trust_yi = fetch_wearn_nonblock_trust(ymd)
+    if nonblock_trust_yi is not None:
+        total_trust = nonblock_trust_yi * 1e8
+        res["_reconcileSource"] = "TWSE_BFI82U+Wearn_nonblock_trust"
+    else:
+        raise RuntimeError(f"Non-block trust value unavailable for {ymd}; refusing to publish the BFI82U value with block trades")
 
     total_foreign = total_f_main + total_f_dlr
     total_dealer = total_d_self + total_d_hedge
@@ -564,9 +568,8 @@ def fetch_twse_institutions(ymd):
     res["dealerSelf"] = to_yi_display(total_d_self)
     res["dealerHedge"] = to_yi_display(total_d_hedge)
     res["dealer"] = round(total_dealer / 1e8, 2)
-    # 官方三大法人合計不含外資自營商；各法人金額已先扣除鉅額交易。
-    total_ntd = total_f_main + total_trust + total_dealer
-    res["total"] = to_yi_display(total_ntd)
+    # 官方三大法人合計不含外資自營商；合計與畫面各欄的顯示精度一致。
+    res["total"] = round(res["foreignMain"] + res["trust"] + res["dealer"], 2)
 
     print(
         f"[INFO] TWSE Institutions (Yi): "
