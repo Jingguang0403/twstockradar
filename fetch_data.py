@@ -487,11 +487,30 @@ def _parse_twse_bfi_rows(json_obj):
     return out
 
 
+def fetch_twse_block_institutions(ymd):
+    """讀取 TWSE BFIAUU 鉅額交易金額，供三大法人非鉅額口徑扣除使用。"""
+    url = "https://www.twse.com.tw/rwd/zh/block/BFIAUU"
+    params_to_try = (
+        {"response": "json", "dayDate": ymd, "type": "day"},
+        {"response": "json", "date": ymd, "type": "day"},
+        {"response": "json", "dayDate": ymd, "selectType": "day"},
+        {"response": "json", "date": ymd, "selectType": "day"},
+        {"response": "json", "date": ymd},
+    )
+    for params in params_to_try:
+        data = get_json(url, params=params, retries=1, sleep_after=0)
+        parsed = _parse_twse_bfi_rows(data)
+        if parsed["ok"]:
+            return parsed
+        time.sleep(0.25)
+    return _parse_twse_bfi_rows(None)
+
+
 def fetch_twse_institutions(ymd):
     """
-    抓取集中市場三大法人買賣金額統計。
-    證交所 BFI82U 的官方統計已涵蓋一般、零股、盤後定價及鉅額交易，
-    因此不可再加計 BFIAUU 或以個股股數差額補鉅額交易，避免重複計算。
+    抓取集中市場三大法人買賣金額統計，顯示非鉅額交易口徑。
+    BFI82U 是含鉅額交易的最終統計；用 BFIAUU 扣除鉅額交易淨額，
+    才能得到一般、零股及盤後定價的法人買賣超，避免把鉅額交易混入現貨欄。
     """
     res = {
         "foreign": 0.0,
@@ -506,7 +525,7 @@ def fetch_twse_institutions(ymd):
         "_rawTrustNtd": 0.0,
         "_rawDealerNtd": 0.0,
         "_fullMarketMatched": True,
-        "_reconcileSource": "TWSE_BFI82U_all_trading_types",
+        "_reconcileSource": "TWSE_BFI82U_minus_BFIAUU",
     }
 
     reg_data = get_json(
@@ -518,30 +537,36 @@ def fetch_twse_institutions(ymd):
     if not reg["ok"]:
         return res
 
-    total_f_main = reg["foreignMain"]
-    total_f_dlr = reg["foreignDealer"]
-    total_trust = reg["trust"]
-    total_d_self = reg["dealerSelf"]
-    total_d_hedge = reg["dealerHedge"]
+    block = fetch_twse_block_institutions(ymd)
+    if not block["ok"]:
+        print(f"[WARN] BFIAUU block data unavailable for {ymd}; using BFI82U total as returned")
+        block = {key: 0.0 for key in ("foreignMain", "foreignDealer", "trust", "dealerSelf", "dealerHedge")}
+
+    total_f_main = reg["foreignMain"] - block["foreignMain"]
+    total_f_dlr = reg["foreignDealer"] - block["foreignDealer"]
+    total_trust = reg["trust"] - block["trust"]
+    total_d_self = reg["dealerSelf"] - block["dealerSelf"]
+    total_d_hedge = reg["dealerHedge"] - block["dealerHedge"]
 
     total_foreign = total_f_main + total_f_dlr
     total_dealer = total_d_self + total_d_hedge
+    # TWSE's BFI82U HTML displays amounts in 億元 by truncating at 2 decimals.
+    # Match that display (not Python's round, which changes -30.65 to -30.66).
+    to_yi_display = lambda amount: int(amount / 1_000_000) / 100
 
     res["_rawForeignNtd"] = total_foreign
     res["_rawTrustNtd"] = total_trust
     res["_rawDealerNtd"] = total_dealer
-    res["foreignMain"] = round(total_f_main / 1e8, 2)
-    res["foreignDealer"] = round(total_f_dlr / 1e8, 2)
+    res["foreignMain"] = to_yi_display(total_f_main)
+    res["foreignDealer"] = to_yi_display(total_f_dlr)
     res["foreign"] = round(total_foreign / 1e8, 2)
-    res["trust"] = round(total_trust / 1e8, 2)
-    res["dealerSelf"] = round(total_d_self / 1e8, 2)
-    res["dealerHedge"] = round(total_d_hedge / 1e8, 2)
+    res["trust"] = to_yi_display(total_trust)
+    res["dealerSelf"] = to_yi_display(total_d_self)
+    res["dealerHedge"] = to_yi_display(total_d_hedge)
     res["dealer"] = round(total_dealer / 1e8, 2)
-    # BFI82U 的官方 Total 不含「外資自營商」，故優先採用官方總計列。
-    # 對沒有總計列的回應，以外資（不含外資自營商）+ 投信 + 自營商回算。
-    official_total = reg.get("rawTotal", 0.0)
-    total_ntd = official_total if official_total != 0.0 else (total_f_main + total_trust + total_dealer)
-    res["total"] = round(total_ntd / 1e8, 2)
+    # 官方三大法人合計不含外資自營商；各法人金額已先扣除鉅額交易。
+    total_ntd = total_f_main + total_trust + total_dealer
+    res["total"] = to_yi_display(total_ntd)
 
     print(
         f"[INFO] TWSE Institutions (Yi): "
