@@ -655,6 +655,9 @@ def fetch_twse_margin(ymd):
 
 def fetch_tpex_data(date_str):
     """抓取櫃買指數與上櫃三大法人買賣超 (TPEx OpenAPI v1/tpex_3insti_summary)"""
+    trade_dt = datetime.strptime(date_str, "%Y-%m-%d")
+    tpex_roc_date = f"{trade_dt.year - 1911:03d}{trade_dt.month:02d}{trade_dt.day:02d}"
+    twse_date = trade_dt.strftime("%Y%m%d")
     tpex_res = {
         "close": 0.0,
         "change": 0.0,
@@ -668,7 +671,10 @@ def fetch_tpex_data(date_str):
     # 1. 櫃買指數 OpenAPI
     idx_list = get_json("https://www.tpex.org.tw/openapi/v1/tpex_index", sleep_after=0.6)
     if isinstance(idx_list, list) and idx_list:
-        latest = idx_list[-1]
+        latest = next(
+            (item for item in idx_list if str(item.get("Date", "")).strip() == twse_date),
+            idx_list[-1],
+        )
         close_v = parse_float(latest.get("Close"))
         chg_v = parse_float(latest.get("Change"))
         prev_v = close_v - chg_v
@@ -679,7 +685,11 @@ def fetch_tpex_data(date_str):
     # 2. 櫃買市場成交金額 OpenAPI
     mkt_list = get_json("https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes", sleep_after=0.5)
     if isinstance(mkt_list, list) and mkt_list:
-        total_amt = sum(parse_float(r.get("TransactionAmount")) for r in mkt_list)
+        day_rows = [
+            r for r in mkt_list
+            if str(r.get("Date", "")).strip() == tpex_roc_date
+        ]
+        total_amt = sum(parse_float(r.get("TransactionAmount")) for r in day_rows)
         if total_amt > 0:
             tpex_res["turnoverYi"] = round(total_amt / 1e8, 2)
 
@@ -688,6 +698,8 @@ def fetch_tpex_data(date_str):
     if isinstance(tpex_inst_list, list) and tpex_inst_list:
         for item in tpex_inst_list:
             if not isinstance(item, dict):
+                continue
+            if str(item.get("Date", "")).strip() != tpex_roc_date:
                 continue
             name, raw_ntd = _extract_name_and_diff_from_dict(item)
             net_yi = round(raw_ntd / 1e8, 2)
