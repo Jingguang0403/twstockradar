@@ -232,7 +232,7 @@
       <div class="card p-4 sm:p-5 space-y-3">
         <div class="flex items-center justify-between">
           <h2 class="text-sm font-bold text-white">信用交易（融資 / 融券）</h2>
-          <span class="text-[11px] text-gray-400">集中市場</span>
+          <span id="marginDataDate" class="text-[11px] text-gray-400">集中市場</span>
         </div>
         <div class="flex items-baseline justify-between border-b border-white/10 pb-3">
           <div>
@@ -1858,6 +1858,9 @@
       const br = day.breadth || {};
       const tx = day.taiex || {};
       const mmdd = (day.date || '').slice(5).replace('-', '/');
+      const marginValid = mg.available ?? (Number(mg.marginBalanceYi) > 0);
+      const marginDate = mg.date || day.date;
+      const marginDateShort = marginDate ? marginDate.slice(5).replace('-', '/') : '--/--';
 
       const isAi = Boolean(day.tomorrowBrief && day.tomorrowBrief.aiPowered);
       const aiModel = (day.tomorrowBrief && day.tomorrowBrief.aiModel) ? day.tomorrowBrief.aiModel : 'Gemini AI';
@@ -1928,10 +1931,11 @@
       const m1Cls = (mg.marginChangeYi || 0) >= 0 ? 'tw-up font-semibold' : 'tw-down font-semibold';
       const m30Act = (b.m30Diff || 0) >= 0 ? '增加' : '減少';
       const m30Cls = (b.m30Diff || 0) >= 0 ? 'tw-up font-semibold' : 'tw-down font-semibold';
-      document.getElementById('briefLine4').innerHTML =
-        `融資（${mmdd}）：餘額${Number(mg.marginBalanceYi || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}億，` +
-        `單日<span class="${m1Cls}">${m1Act}${Math.abs(mg.marginChangeYi || 0).toFixed(2)}億</span>，` +
-        `近${b.m30Count}個交易日（${b.m30StartShort}→${mmdd}）<span class="${m30Cls}">${m30Act}${Math.abs(b.m30Diff || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}億</span>`;
+      document.getElementById('briefLine4').innerHTML = marginValid
+        ? `融資（${marginDateShort}）：餘額${Number(mg.marginBalanceYi).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}億，` +
+          `單日<span class="${m1Cls}">${m1Act}${Math.abs(mg.marginChangeYi || 0).toFixed(2)}億</span>，` +
+          `近${b.m30Count}個交易日（${b.m30StartShort}→${b.m30EndShort || marginDateShort}）<span class="${m30Cls}">${m30Act}${Math.abs(b.m30Diff || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}億</span>`
+        : '融資資料尚未公布或暫時無法取得';
 
       const topSecs = (day.sectors || []).slice().sort((a, b) => (b.changePct || 0) - (a.changePct || 0)).filter(s => (s.changePct || 0) > 0).slice(0, 2);
       const fallbackSectorText = topSecs.length
@@ -1979,11 +1983,14 @@
       document.getElementById('txDiff').textContent = fut.txClose > 0 ? `${fmtIntSign(fut.txChange)} (${fmtSign(fut.txChangePct)}%)` : '--';
       document.getElementById('txDiff').className = 'text-xs ' + colorClass(fut.txChange);
 
-      document.getElementById('tpexClose').textContent = tpex.close.toFixed(2);
-      document.getElementById('tpexClose').className = 'text-base font-bold ' + colorClass(tpex.change);
-      document.getElementById('tpexDiff').textContent = `${fmtSign(tpex.change)} (${fmtSign(tpex.changePct)}%)`;
-      document.getElementById('tpexDiff').className = 'text-xs ' + colorClass(tpex.change);
-      document.getElementById('tpexTurnover').textContent = `成交額 ${tpex.turnoverYi.toFixed(1)} 億元`;
+      const tpexValid = tpex.valid ?? (Number(tpex.close) > 0);
+      document.getElementById('tpexClose').textContent = tpexValid ? Number(tpex.close).toFixed(2) : '--';
+      document.getElementById('tpexClose').className = 'text-base font-bold ' + (tpexValid ? colorClass(tpex.change) : 'text-gray-400');
+      document.getElementById('tpexDiff').textContent = tpexValid ? `${fmtSign(tpex.change)} (${fmtSign(tpex.changePct)}%)` : '資料暫缺';
+      document.getElementById('tpexDiff').className = 'text-xs ' + (tpexValid ? colorClass(tpex.change) : 'text-gray-400');
+      document.getElementById('tpexTurnover').textContent = Number(tpex.turnoverYi) > 0
+        ? `成交額 ${Number(tpex.turnoverYi).toFixed(1)} 億元` : '成交額資料暫缺';
+      if (tpex.date) document.getElementById('tpexDiff').title = `資料日期 ${tpex.date}`;
 
       if (fut.txClose > 0) {
         const basis = Math.round((fut.txClose - tx.close) * 100) / 100;
@@ -2017,12 +2024,20 @@
       document.getElementById('tpexInstDetail').textContent = `${fmtSign(tpex.foreign, 2)} 億 / ${fmtSign(tpex.trust, 2)} 億`;
 
       const mg = currentDay.margin;
-      document.getElementById('marginBalance').textContent = `${mg.marginBalanceYi.toLocaleString('en-US', { minimumFractionDigits: 1 })} 億`;
-      document.getElementById('marginChange').textContent = `${fmtSign(mg.marginChangeYi, 2)} 億`;
-      document.getElementById('marginChange').className = 'text-base font-bold tabular-nums ' + colorClass(mg.marginChangeYi);
-      document.getElementById('shortBalance').textContent = `${mg.shortBalanceLots.toLocaleString('en-US')} 張`;
-      document.getElementById('shortChange').textContent = `${fmtIntSign(mg.shortChangeLots)} 張`;
-      document.getElementById('shortChange').className = 'font-bold tabular-nums ' + colorClass(mg.shortChangeLots);
+      const marginValid = mg.available ?? (Number(mg.marginBalanceYi) > 0);
+      const marginDate = mg.date || currentDay.date;
+      const marginDateShort = marginDate ? marginDate.slice(5).replace('-', '/') : '--/--';
+      document.getElementById('marginDataDate').textContent = `資料日期 ${marginDateShort}`;
+      document.getElementById('marginBalance').textContent = marginValid
+        ? `${Number(mg.marginBalanceYi).toLocaleString('en-US', { minimumFractionDigits: 1 })} 億`
+        : '-- 億';
+      document.getElementById('marginChange').textContent = marginValid ? `${fmtSign(mg.marginChangeYi, 2)} 億` : '--';
+      document.getElementById('marginChange').className = 'text-base font-bold tabular-nums ' + (marginValid ? colorClass(mg.marginChangeYi) : 'text-gray-400');
+      document.getElementById('shortBalance').textContent = marginValid && Number(mg.shortBalanceLots) > 0
+        ? `${Number(mg.shortBalanceLots).toLocaleString('en-US')} 張` : '-- 張';
+      document.getElementById('shortChange').textContent = marginValid && Number(mg.shortBalanceLots) > 0
+        ? `${fmtIntSign(mg.shortChangeLots)} 張` : '-- 張';
+      document.getElementById('shortChange').className = 'font-bold tabular-nums ' + (marginValid && Number(mg.shortBalanceLots) > 0 ? colorClass(mg.shortChangeLots) : 'text-gray-400');
 
       document.getElementById('foreignTxOI').textContent = `${fut.foreignTxOI.toLocaleString('en-US')} 口`;
       document.getElementById('foreignTxOI').className = 'text-2xl font-extrabold tabular-nums ' + colorClass(fut.foreignTxOI);

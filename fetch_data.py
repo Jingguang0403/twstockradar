@@ -169,7 +169,7 @@ def parse_float(val, default=0.0):
         return default
     if isinstance(val, (int, float)):
         return float(val)
-    s = str(val).replace(",", "").replace("%", "").replace("+", "").strip()
+    s = str(val).replace(",", "").replace("%", "").replace("+", "").replace("−", "-").replace("－", "-").strip()
     s = re.sub(r"<[^>]+>", "", s).strip()
     if s in ("", "--", "---", "N/A", "X"):
         return default
@@ -177,6 +177,19 @@ def parse_float(val, default=0.0):
         return float(s)
     except ValueError:
         return default
+
+
+def apply_reported_sign(value, sign_raw):
+    """Apply an exchange sign column without flipping values already signed."""
+    value = parse_float(value)
+    sign_text = str(sign_raw or "").strip()
+    negative = any(mark in sign_text for mark in ("-", "−", "－", "負"))
+    positive = "+" in sign_text or "正" in sign_text
+    if value < 0:
+        return value
+    if negative:
+        return -abs(value)
+    return abs(value) if positive else value
 
 
 def parse_int(val, default=0):
@@ -237,9 +250,8 @@ def parse_twse_mi_index(mi_data, industry_map):
                 name = str(r[0]).strip()
                 close_val = parse_float(r[1])
                 sign_raw = str(r[2])
-                sign = -1.0 if "-" in sign_raw else 1.0
-                diff_val = parse_float(r[3]) * sign
-                pct_val = parse_float(r[4]) * sign
+                diff_val = apply_reported_sign(r[3], sign_raw)
+                pct_val = apply_reported_sign(r[4], sign_raw)
                 if name == "發行量加權股價指數":
                     taiex_close = close_val
                     taiex_change = round(diff_val, 2)
@@ -286,8 +298,7 @@ def parse_twse_mi_index(mi_data, industry_map):
                 if close_price <= 0:
                     continue
                 sign_raw = str(r[9])
-                sign = -1.0 if "-" in sign_raw else 1.0
-                diff_price = parse_float(r[10]) * sign
+                diff_price = apply_reported_sign(r[10], sign_raw)
                 prev_close = close_price - diff_price
                 pct = round((diff_price / prev_close * 100.0), 2) if prev_close > 0 else 0.0
 
@@ -631,6 +642,8 @@ def fetch_twse_margin(ymd):
     url = "https://www.twse.com.tw/rwd/zh/marginTrading/MI_MARGN"
     data = get_json(url, params={"response": "json", "date": ymd, "selectType": "MS"}, sleep_after=1.2)
     res = {
+        "date": "",
+        "available": False,
         "marginBalanceYi": 0.0,
         "marginChangeYi": 0.0,
         "shortBalanceLots": 0,
@@ -638,6 +651,10 @@ def fetch_twse_margin(ymd):
     }
     if not data or data.get("stat") != "OK":
         return res
+    try:
+        margin_date = datetime.strptime(ymd, "%Y%m%d").strftime("%Y-%m-%d")
+    except ValueError:
+        margin_date = ""
     for t in data.get("tables", []):
         if "信用交易統計" in t.get("title", ""):
             for r in t.get("data", []):
@@ -647,10 +664,50 @@ def fetch_twse_margin(ymd):
                 if "融資金額" in item:
                     res["marginBalanceYi"] = round(curr_val / 1e5, 2)
                     res["marginChangeYi"] = round((curr_val - prev_val) / 1e5, 2)
+                    res["date"] = margin_date
+                    res["available"] = curr_val > 0
                 elif "融券" in item and "金額" not in item:
                     res["shortBalanceLots"] = int(round(curr_val))
                     res["shortChangeLots"] = int(round(curr_val - prev_val))
     return res
+
+
+def fetch_latest_available_twse_margin(ymd, macro_series):
+    """Use the newest published TWSE margin report; it may lag the stock close."""
+    current = fetch_twse_margin(ymd)
+    if current.get("available"):
+        return current
+
+    target_dt = datetime.strptime(ymd, "%Y%m%d")
+    # The current day's report is often published later in the evening. Try
+    # preceding calendar days and keep the actual report date with the values.
+    for days_back in range(1, 8):
+        prior_dt = target_dt - timedelta(days=days_back)
+        if prior_dt.weekday() >= 5:
+            continue
+        prior = fetch_twse_margin(prior_dt.strftime("%Y%m%d"))
+        if prior.get("available"):
+            print(f"[INFO] TWSE margin for {ymd} not published; using latest report {prior['date']}")
+            return prior
+
+    # If the exchange endpoint is temporarily unavailable, preserve the most
+    # recent known balance rather than publishing a false zero.
+    previous = next(
+        (item for item in reversed(macro_series or [])
+         if item.get("date", "") <= target_dt.strftime("%Y-%m-%d")
+         and parse_float(item.get("marginBalanceYi")) > 0),
+        None,
+    )
+    if previous:
+        return {
+            "date": previous["date"],
+            "available": True,
+            "marginBalanceYi": parse_float(previous.get("marginBalanceYi")),
+            "marginChangeYi": parse_float(previous.get("marginChangeYi")),
+            "shortBalanceLots": 0,
+            "shortChangeLots": 0,
+        }
+    return current
 
 
 def fetch_tpex_data(date_str):
@@ -659,6 +716,8 @@ def fetch_tpex_data(date_str):
     tpex_roc_date = f"{trade_dt.year - 1911:03d}{trade_dt.month:02d}{trade_dt.day:02d}"
     twse_date = trade_dt.strftime("%Y%m%d")
     tpex_res = {
+        "date": "",
+        "valid": False,
         "close": 0.0,
         "change": 0.0,
         "changePct": 0.0,
@@ -671,16 +730,106 @@ def fetch_tpex_data(date_str):
     # 1. 櫃買指數 OpenAPI
     idx_list = get_json("https://www.tpex.org.tw/openapi/v1/tpex_index", sleep_after=0.6)
     if isinstance(idx_list, list) and idx_list:
-        latest = next(
-            (item for item in idx_list if str(item.get("Date", "")).strip() == twse_date),
-            idx_list[-1],
+        def value_for(item, keys):
+            for key in keys:
+                if key in item and str(item.get(key, "")).strip() not in ("", "--", "---"):
+                    return item.get(key)
+            return None
+
+        def normalized_date(raw_date):
+            digits = re.sub(r"\D", "", str(raw_date or ""))
+            if len(digits) == 8:
+                return f"{digits[:4]}-{digits[4:6]}-{digits[6:8]}"
+            if len(digits) == 7:
+                return f"{int(digits[:3]) + 1911:04d}-{digits[3:5]}-{digits[5:7]}"
+            return ""
+
+        expected_date = date_str
+        dated_rows = []
+        for item in idx_list:
+            if not isinstance(item, dict):
+                continue
+            raw_name = " ".join(str(value_for(item, [key]) or "") for key in
+                                ("IndexName", "Name", "IndexNameChinese", "指數名稱", "指數"))
+            raw_code = str(value_for(item, ("IndexCode", "Code", "指數代號")) or "").strip().upper()
+            is_main_index = (
+                "櫃買" in raw_name
+                or any(marker in raw_name.upper() for marker in ("OTC", "TPEX", "TWOI"))
+                or raw_code == "IX0043"
+            )
+            if (raw_name or raw_code) and not is_main_index:
+                continue
+            row_date = normalized_date(value_for(item, ("Date", "date", "日期", "DataDate")))
+            if row_date and row_date <= expected_date:
+                dated_rows.append((row_date, item))
+        if dated_rows:
+            # Never silently use a future row or an unrelated stale tail row.
+            row_date, latest = max(dated_rows, key=lambda pair: pair[0])
+            close_v = parse_float(value_for(latest, (
+                "Close", "ClosingIndex", "CloseIndex", "IndexValue", "Index", "收市指數", "收盤指數"
+            )))
+            change_raw = value_for(latest, (
+                "Change", "ChangePoints", "ChangePoint", "Difference", "漲跌", "漲跌點數"
+            ))
+            chg_v = parse_float(change_raw) if change_raw is not None else 0.0
+            previous_close = parse_float(value_for(latest, (
+                "PreviousClose", "PrevClose", "YesterdayClose", "PreviousIndex", "前收指數", "昨收指數"
+            )))
+            if previous_close <= 0:
+                prior_rows = [pair for pair in dated_rows if pair[0] < row_date]
+                if prior_rows:
+                    previous = max(prior_rows, key=lambda pair: pair[0])[1]
+                    previous_close = parse_float(value_for(previous, (
+                        "Close", "ClosingIndex", "CloseIndex", "IndexValue", "Index", "收市指數", "收盤指數"
+                    )))
+            if change_raw is None and previous_close > 0:
+                chg_v = close_v - previous_close
+            sign_raw = value_for(latest, ("ChangeSign", "Sign", "UpDown", "漲跌(+/-)"))
+            if sign_raw is not None:
+                chg_v = apply_reported_sign(chg_v, sign_raw)
+            pct_raw = value_for(latest, ("ChangePercent", "ChangePct", "ChangePercentage", "漲跌幅度(%)", "漲跌幅"))
+            pct_v = parse_float(pct_raw) if pct_raw is not None else (
+                chg_v / previous_close * 100.0 if previous_close > 0 else 0.0
+            )
+            if pct_raw is not None and sign_raw is not None:
+                pct_v = apply_reported_sign(pct_v, sign_raw)
+            if close_v > 0:
+                tpex_res.update({
+                    "date": row_date,
+                    "valid": True,
+                    "close": round(close_v, 2),
+                    "change": round(chg_v, 2),
+                    "changePct": round(pct_v, 2),
+                })
+
+    # The OpenAPI can temporarily return an empty/changed payload. Fall back
+    # to TPEx's own daily index summary instead of leaving a misleading 0.00.
+    if not tpex_res["valid"]:
+        summary = get_json(
+            "https://www.tpex.org.tw/www/zh-tw/afterTrading/indexSummary",
+            params={"date": trade_dt.strftime("%Y/%m/%d"), "response": "json"},
+            sleep_after=0.5,
         )
-        close_v = parse_float(latest.get("Close"))
-        chg_v = parse_float(latest.get("Change"))
-        prev_v = close_v - chg_v
-        tpex_res["close"] = round(close_v, 2)
-        tpex_res["change"] = round(chg_v, 2)
-        tpex_res["changePct"] = round((chg_v / prev_v * 100.0), 2) if prev_v > 0 else 0.0
+        if isinstance(summary, dict):
+            summary_tables = summary.get("tables") or [summary]
+            for table in summary_tables:
+                rows = table.get("data") or table.get("aaData") or []
+                for row in rows:
+                    if row and "櫃買指數" in str(row[0]):
+                        close_v = parse_float(row[1]) if len(row) > 1 else 0.0
+                        chg_v = parse_float(row[2]) if len(row) > 2 else 0.0
+                        pct_v = parse_float(row[3]) if len(row) > 3 else 0.0
+                        if close_v > 0:
+                            tpex_res.update({
+                                "date": date_str,
+                                "valid": True,
+                                "close": round(close_v, 2),
+                                "change": round(chg_v, 2),
+                                "changePct": round(pct_v, 2),
+                            })
+                            break
+                if tpex_res["valid"]:
+                    break
 
     # 2. 櫃買市場成交金額 OpenAPI
     mkt_list = get_json("https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes", sleep_after=0.5)
@@ -1090,29 +1239,37 @@ def ensure_30d_macro_series(db, date_str, margin, futures, foreign_tx_oi_by_date
     若不足 31 個交易日則自動向證交所回補歷史 MI_MARGN，以精準計算「近30個交易日融資增減」
     """
     series_map = {item["date"]: item for item in db.get("macroSeries", []) if item.get("date")}
-    series_map[date_str] = {
-        "date": date_str,
-        "marginBalanceYi": margin["marginBalanceYi"],
-        "marginChangeYi": margin["marginChangeYi"],
-        "foreignTxOI": futures["foreignTxOI"],
-    }
+    margin_date = margin.get("date") or date_str
+    # Credit data may be published after the closing index/futures reports.
+    # Store it on its true report date; keep today's futures OI independently.
+    if margin.get("available") and margin.get("marginBalanceYi", 0) > 0:
+        margin_row = series_map.setdefault(margin_date, {"date": margin_date})
+        margin_row.update({
+            "marginBalanceYi": margin["marginBalanceYi"],
+            "marginChangeYi": margin["marginChangeYi"],
+        })
+    today_row = series_map.setdefault(date_str, {"date": date_str})
+    today_row["foreignTxOI"] = futures["foreignTxOI"]
 
     # 將從 TAIFEX 區間拿到的歷史外資期貨未平倉同步寫入
     for d_key, oi_val in foreign_tx_oi_by_date.items():
         if d_key in series_map:
             series_map[d_key]["foreignTxOI"] = oi_val
 
-    # 若資料不足 31 個交易日，往回回補 TWSE MI_MARGN
-    if len(series_map) < 31:
+    # 若有效融資資料不足 31 個交易日，往回回補 TWSE MI_MARGN
+    valid_margin_dates = {
+        d for d, row in series_map.items() if parse_float(row.get("marginBalanceYi")) > 0
+    }
+    if len(valid_margin_dates) < 31:
         dt_cursor = datetime.strptime(date_str, "%Y-%m-%d")
         checked = 0
-        while len(series_map) < 31 and checked < 55:
+        while len(valid_margin_dates) < 31 and checked < 55:
             dt_cursor -= timedelta(days=1)
             checked += 1
             if dt_cursor.weekday() >= 5:
                 continue
             d_str = dt_cursor.strftime("%Y-%m-%d")
-            if d_str in series_map and series_map[d_str].get("marginBalanceYi", 0) > 0:
+            if d_str in valid_margin_dates:
                 continue
             ymd_hist = dt_cursor.strftime("%Y%m%d")
             m_hist = fetch_twse_margin(ymd_hist)
@@ -1123,6 +1280,7 @@ def ensure_30d_macro_series(db, date_str, margin, futures, foreign_tx_oi_by_date
                     "marginChangeYi": m_hist["marginChangeYi"],
                     "foreignTxOI": foreign_tx_oi_by_date.get(d_str, 0),
                 }
+                valid_margin_dates.add(d_str)
                 print(f"[INFO] Backfilled margin for {d_str}: {m_hist['marginBalanceYi']} Yi")
 
     sorted_series = [series_map[d] for d in sorted(series_map.keys())[-35:]]
@@ -1379,14 +1537,19 @@ def build_tomorrow_brief(
         oi_abs = abs(oi_delta)
         oi_good = oi_delta >= 0
 
-    margin_valid = [m for m in macro_series if m["date"] <= date_str and m.get("marginBalanceYi", 0) > 0]
+    margin_date = margin.get("date") or date_str
+    margin_mmdd = margin_date[5:].replace("-", "/")
+    margin_valid = [
+        m for m in macro_series
+        if m["date"] <= margin_date and parse_float(m.get("marginBalanceYi")) > 0
+    ]
     base_30 = margin_valid[-31] if len(margin_valid) >= 31 else (margin_valid[0] if margin_valid else None)
-    if base_30 and base_30["date"] != date_str:
+    if base_30 and base_30["date"] != margin_date:
         m30_start_short = base_30["date"][5:].replace("-", "/")
         m30_diff = round(margin["marginBalanceYi"] - base_30["marginBalanceYi"], 2)
         m30_count = len(margin_valid) - 1
     else:
-        m30_start_short = mmdd
+        m30_start_short = margin_mmdd
         m30_diff = margin["marginChangeYi"]
         m30_count = 1
 
@@ -1469,6 +1632,7 @@ def build_tomorrow_brief(
         "oiGood": oi_good,
         "m30Count": m30_count,
         "m30StartShort": m30_start_short,
+        "m30EndShort": margin_mmdd,
         "m30Diff": m30_diff,
         "sectorFocus": sector_focus,
         "actionPlan": action_plan,
@@ -1503,7 +1667,7 @@ def main():
     enrich_etf_close_prices(ymd, parsed["allClosePrices"])
     inst = fetch_twse_institutions(ymd)
     fetch_twse_stock_institutions(ymd, parsed["stocks"], parsed.get("allClosePrices"), inst)
-    margin = fetch_twse_margin(ymd)
+    margin = fetch_latest_available_twse_margin(ymd, db.get("macroSeries", []))
     tpex = fetch_tpex_data(date_str)
     futures, foreign_tx_oi_by_date = fetch_taifex_data(date_str)
     intraday, global_markets = fetch_yahoo_market_data()
