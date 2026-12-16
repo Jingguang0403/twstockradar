@@ -903,7 +903,7 @@
       document.getElementById('briefLine3').innerHTML =
         `外資期貨（${mmdd}）：${oiNetLabel} <span class="${colorClass(fut.foreignTxOI)} font-semibold">${(fut.foreignTxOI || 0).toLocaleString('en-US')}口</span>，` +
         `較${b.prevDateShort}<span class="${oiDeltaCls}">${b.oiAction}${Number(b.oiDeltaAbs || 0).toLocaleString('en-US')}口</span>` +
-        `（微台散戶多空比 <span class="${colorClass(-(fut.retailTmfRatio || 0))} font-semibold">${fmtSign(fut.retailTmfRatio || 0, 1)}%</span>）`;
+        `（微台散戶多空比 <span class="${colorClass(fut.retailTmfRatio || 0)} font-semibold">${fmtSign(fut.retailTmfRatio || 0, 1)}%</span>）`;
 
       const m1Act = (mg.marginChangeYi || 0) >= 0 ? '增加' : '減少';
       const m1Cls = (mg.marginChangeYi || 0) >= 0 ? 'tw-up font-semibold' : 'tw-down font-semibold';
