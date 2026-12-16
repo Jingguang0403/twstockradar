@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-台股雷達 TWStockRadar — 官方盤後數據自動抓取與整合腳本 (v10 融資30日波段顯示、Gemini模型與夜盤時段標示修正版)
+台股雷達 TWStockRadar — 官方盤後數據自動抓取與整合腳本 (v11 明日注意事項完整收尾、temperature調降至0.35並維持模型優先順序版)
 資料來源：
 1. 臺灣證券交易所 (TWSE OpenAPI / RWD JSON：含 BFI82U 全市場三大法人買賣金額統計 + T86 個股明細)
 2. 證券櫃檯買賣中心 (TPEx OpenAPI / DailyTrade JSON)
@@ -1818,9 +1818,9 @@ def _generate_gemini_daily_notes(date_str, context_payload):
         "注意區分「小台散戶多空比(MTX)」與「微台散戶多空比(TMF)」，切勿張冠李戴；"
         "外資期貨淨口數變化請以 oiSummary 為準。"
         "請只輸出一個合法的 JSON 物件（不要加 markdown 標記），包含 3 個欄位："
-        '{"headline": "一句話點出今日盤勢核心特徵與明日主軸（35字內）", '
-        '"sectorFocus": "點名今日最強類股與外資/投信主要買賣超個股動向（55字內）", '
-        '"actionPlan": "給出明日開盤具體觀察重點、強弱分界與風險提醒（65字內）"}。\n'
+        '{"headline": "精簡扼要點出今日盤勢核心特徵與明日主軸，句子務必完整收尾、不可中斷", '
+        '"sectorFocus": "精簡扼要點名今日最強類股與外資/投信主要買賣超個股動向，句子務必完整收尾、不可中斷", '
+        '"actionPlan": "精簡扼要給出明日開盤具體觀察重點、強弱分界與風險提醒，句子務必完整收尾、不可中斷"}。\n'
         f"今日數據：{json.dumps(context_payload, ensure_ascii=False)}"
     )
 
@@ -1834,13 +1834,13 @@ def _generate_gemini_daily_notes(date_str, context_payload):
         configs_to_try = []
         if "2.5" in model_name:
             configs_to_try.append({
-                "temperature": 0.55,
+                "temperature": 0.35,
                 "maxOutputTokens": 4096,
                 "responseMimeType": "application/json",
                 "thinkingConfig": {"thinkingBudget": 0},
             })
         configs_to_try.append({
-            "temperature": 0.55,
+            "temperature": 0.35,
             "maxOutputTokens": 4096,
             "responseMimeType": "application/json",
         })
