@@ -478,7 +478,8 @@ def _contains_prompt_leak(text):
 def _parse_twse_bfi_rows(json_obj):
     """
     解析 TWSE BFI82U 報表列，回傳各身分買賣差額與原始合計 (單位：元)。
-    自動清除半形與全形空白，並依 fields 動態定位「買賣差額」欄位（預設第 4 欄 index=3）。
+    自動清除半形與全形空白，依 fields 動態定位「買賣差額」欄位，
+    並要求外資（不含自營）、投信、自營商自行買賣、自營商避險等核心列皆成功解析才視為有效。
     """
     out = {
         "foreignMain": 0.0,
@@ -503,7 +504,7 @@ def _parse_twse_bfi_rows(json_obj):
     if not candidate_blocks:
         return out
 
-    matched_any = False
+    seen_keys = set()
     for fields, rows in candidate_blocks:
         diff_idx = 3
         if isinstance(fields, list) and fields:
@@ -518,24 +519,28 @@ def _parse_twse_bfi_rows(json_obj):
             raw_ntd = parse_float(r[diff_idx])
             if "外資及陸資(不含外資自營商)" in name or "外資及陸資（不含外資自營商）" in name:
                 out["foreignMain"] = raw_ntd
-                matched_any = True
+                seen_keys.add("foreignMain")
             elif "外資自營商" in name:
                 out["foreignDealer"] = raw_ntd
-                matched_any = True
+                seen_keys.add("foreignDealer")
             elif name == "投信" or ("投信" in name and "合計" not in name):
                 out["trust"] = raw_ntd
-                matched_any = True
+                seen_keys.add("trust")
             elif "自營商(自行買賣)" in name or "自營商（自行買賣）" in name:
                 out["dealerSelf"] = raw_ntd
-                matched_any = True
+                seen_keys.add("dealerSelf")
             elif "自營商(避險)" in name or "自營商（避險）" in name:
                 out["dealerHedge"] = raw_ntd
-                matched_any = True
+                seen_keys.add("dealerHedge")
             elif name == "合計" or ("合計" in name and "外資" not in name and "自營" not in name and "三大法人" not in name):
                 out["rawTotal"] = raw_ntd
-                matched_any = True
+                seen_keys.add("rawTotal")
 
-    out["ok"] = matched_any
+    required_keys = {"foreignMain", "trust", "dealerSelf", "dealerHedge"}
+    out["ok"] = required_keys.issubset(seen_keys)
+    if not out["ok"] and seen_keys:
+        missing = sorted(required_keys - seen_keys)
+        print(f"[WARN] TWSE BFI82U missing required rows {missing}; treating parse as incomplete.")
     return out
 
 
@@ -737,12 +742,19 @@ def fetch_twse_institutions(ymd, all_close_prices=None):
         total_foreign = reg["foreignMain"] + reg["foreignDealer"]
         total_trust = reg["trust"]
         total_dealer = reg["dealerSelf"] + reg["dealerHedge"]
+        calculated_total_ntd = total_foreign + total_trust + total_dealer
 
-        raw_total_ntd = (
-            reg["rawTotal"]
-            if reg["rawTotal"] != 0.0
-            else (total_foreign + total_trust + total_dealer)
-        )
+        raw_total_ntd = reg["rawTotal"]
+        if raw_total_ntd != 0.0:
+            diff_ntd = abs(raw_total_ntd - calculated_total_ntd)
+            if diff_ntd > 1_000_000:
+                print(
+                    f"[WARN] Institutional total mismatch on {formatted_date}: "
+                    f"rawTotal={raw_total_ntd:,.0f} vs sum={calculated_total_ntd:,.0f} "
+                    f"(diff={raw_total_ntd - calculated_total_ntd:+,.0f} NTD); keeping official BFI82U rawTotal."
+                )
+        else:
+            raw_total_ntd = calculated_total_ntd
 
         res["foreignMain"] = round(reg["foreignMain"] / 1e8, 2)
         res["foreignDealer"] = round(reg["foreignDealer"] / 1e8, 2)
@@ -1892,6 +1904,8 @@ def build_tomorrow_brief(
     margin_window = margin_valid[-31:]
     base_30 = margin_window[0] if margin_window else None
     m30_anomaly = False
+    m30_status = "ok"
+    m30_label = ""
     if base_30 and base_30["date"] != margin_date:
         m30_start_short = base_30["date"][5:].replace("-", "/")
         curr_m_val = parse_float(margin.get("marginBalanceYi"))
@@ -1899,14 +1913,20 @@ def build_tomorrow_brief(
         raw_m_diff = round(curr_m_val - base_m_val, 2)
         if base_m_val > 0 and (abs(raw_m_diff) > 1000.0 or abs(raw_m_diff) / base_m_val > 0.50):
             m30_anomaly = True
-            m30_diff = 0.0
-            print(f"[WARN] Margin 30d diff anomaly detected ({base_30['date']}={base_m_val} -> {margin_date}={curr_m_val}, diff={raw_m_diff}); masking suspicious diff.")
+            m30_status = "anomaly"
+            m30_label = "資料異常／無法計算"
+            m30_diff = None
+            print(f"[WARN] Margin 30d diff anomaly detected ({base_30['date']}={base_m_val} -> {margin_date}={curr_m_val}, diff={raw_m_diff}); marking as data anomaly.")
         else:
             m30_diff = raw_m_diff
+            m30_status = "ok"
+            m30_label = f"{m30_diff:+.2f} 億"
         m30_count = len(margin_window) - 1
     else:
         m30_start_short = margin_mmdd
         m30_diff = margin["marginChangeYi"]
+        m30_status = "single_day"
+        m30_label = f"{m30_diff:+.2f} 億"
         m30_count = 1
 
     retail_mtx = futures.get("retailMtxRatio", 0.0)
@@ -1943,6 +1963,8 @@ def build_tomorrow_brief(
                 "windowDays": m30_count,
                 "windowDiff": m30_diff,
                 "anomaly": m30_anomaly,
+                "status": m30_status,
+                "displayText": m30_label,
             },
             "topSectors": top_secs,
             "weakSectors": weak_secs,
@@ -2013,6 +2035,9 @@ def build_tomorrow_brief(
         "m30StartShort": m30_start_short,
         "m30EndShort": margin_mmdd,
         "m30Diff": m30_diff,
+        "m30Anomaly": m30_anomaly,
+        "m30Status": m30_status,
+        "m30DisplayText": m30_label,
         "sectorFocus": sector_focus,
         "actionPlan": action_plan,
         "aiPowered": bool(ai_notes),
