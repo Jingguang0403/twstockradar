@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-台股雷達 TWStockRadar — 官方盤後數據自動抓取與整合腳本 (全市場精準口徑修正版)
+台股雷達 TWStockRadar — 官方盤後數據自動抓取與整合腳本 (v9 結算日與籌碼口徑精準修正版)
 資料來源：
 1. 臺灣證券交易所 (TWSE OpenAPI / RWD JSON：含 BFI82U 全市場三大法人買賣金額統計 + T86 個股明細)
 2. 證券櫃檯買賣中心 (TPEx OpenAPI / DailyTrade JSON)
@@ -195,6 +195,21 @@ def apply_reported_sign(value, sign_raw):
 
 def parse_int(val, default=0):
     return int(round(parse_float(val, float(default))))
+
+
+def describe_foreign_tx_oi_change(foreign_oi, oi_diff):
+    """
+    統一外資台指期未平倉單日增減的語意與方向：
+    - foreign_oi: 今日未平倉淨口數 (負值代表淨空單)
+    - oi_diff: 今日未平倉淨口數 - 前一交易日未平倉淨口數 (+代表偏多增倉/空單回補, -代表偏空增空/多單減碼)
+    """
+    oi_abs = abs(int(oi_diff))
+    oi_good = int(oi_diff) >= 0
+    if int(foreign_oi) < 0:
+        oi_action = "空單減少" if oi_good else "空單增加"
+    else:
+        oi_action = "多單增加" if oi_good else "多單減少"
+    return oi_action, oi_abs, oi_good
 
 
 def fetch_company_industry_map():
@@ -559,7 +574,6 @@ def _fetch_cnyes_institutions(ymd):
 
         tot_raw, has_tot = _pick_first_numeric(row, ("totalNetBuySell", "totalNet", "total"))
 
-        # 鉅亨網可能以「元」、「千元」或「億元」回傳，依量級自動正規化為「億元」
         sample = max(abs(f_raw), abs(t_raw), abs(d_raw), abs(tot_raw))
         if sample > 1e7:
             scale = 1e8
@@ -621,7 +635,6 @@ def fetch_wearn_institutions(ymd):
                 re.sub(r"\s+", "", html.unescape(re.sub(r"<[^>]+>", "", cell)))
                 for cell in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", tr, flags=re.S | re.I)
             ]
-            # 欄位順序: [民國日期, 投信, 自營商, 外資, 合計]
             if len(cells) >= 5 and cells[0].startswith(roc_date):
                 t_raw = parse_float(cells[1])
                 d_raw = parse_float(cells[2])
@@ -673,7 +686,6 @@ def fetch_twse_institutions(ymd, all_close_prices=None):
         "_reconcileSource": "init",
     }
 
-    # 第一順位：BFI82U 全市場三大法人買賣金額統計表
     reg_data = get_json(
         "https://www.twse.com.tw/rwd/zh/fund/BFI82U",
         params={"response": "json", "dayDate": ymd, "type": "day"},
@@ -681,7 +693,6 @@ def fetch_twse_institutions(ymd, all_close_prices=None):
     )
     reg = _parse_twse_bfi_rows(reg_data)
 
-    # 預先抓取 T86 供個股明細表寫入共用
     t86_fields, t86_rows = _fetch_t86_table(ymd)
     res["_t86Fields"] = t86_fields
     res["_t86Rows"] = t86_rows
@@ -691,7 +702,6 @@ def fetch_twse_institutions(ymd, all_close_prices=None):
         total_trust = reg["trust"]
         total_dealer = reg["dealerSelf"] + reg["dealerHedge"]
 
-        # 優先使用證交所報表原始「合計」元數；若缺失則以未四捨五入的原始元數加總後再換算億元
         raw_total_ntd = (
             reg["rawTotal"]
             if reg["rawTotal"] != 0.0
@@ -708,7 +718,6 @@ def fetch_twse_institutions(ymd, all_close_prices=None):
         res["total"] = round(raw_total_ntd / 1e8, 2)
         res["_reconcileSource"] = "TWSE_BFI82U"
     else:
-        # BFI82U 異常時，安全降級至公開全市場備援，絕不中斷腳本
         pub_inst = _fetch_public_full_market_institutions(ymd)
         if pub_inst:
             res["foreign"] = pub_inst["foreign"]
@@ -837,7 +846,6 @@ def fetch_latest_available_twse_margin(ymd, macro_series, history=None):
             print(f"[INFO] TWSE margin for {ymd} not published; using latest report {prior['date']}")
             return prior
 
-    # 備援 1：從 history 尋找最近一筆完整包含融資與融券的紀錄
     if isinstance(history, dict):
         for hist_date in sorted(history.keys(), reverse=True):
             if hist_date > target_date_str:
@@ -853,7 +861,6 @@ def fetch_latest_available_twse_margin(ymd, macro_series, history=None):
                     "shortChangeLots": parse_int(hist_margin.get("shortChangeLots")),
                 }
 
-    # 備援 2：從 macro_series 讀取最近一筆已知紀錄（同步保留 shortBalanceLots / shortChangeLots）
     previous = next(
         (item for item in reversed(macro_series or [])
          if item.get("date", "") <= target_date_str
@@ -888,7 +895,6 @@ def fetch_tpex_data(date_str):
         "dealer": 0.0,
         "instTotal": 0.0,
     }
-    # 1. 櫃買指數 OpenAPI
     idx_list = get_json("https://www.tpex.org.tw/openapi/v1/tpex_index", sleep_after=0.6)
     if isinstance(idx_list, list) and idx_list:
         def value_for(item, keys):
@@ -989,7 +995,6 @@ def fetch_tpex_data(date_str):
                 if tpex_res["valid"]:
                     break
 
-    # 2. 櫃買市場成交金額 OpenAPI
     mkt_list = get_json("https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes", sleep_after=0.5)
     if isinstance(mkt_list, list) and mkt_list:
         day_rows = [
@@ -1000,7 +1005,6 @@ def fetch_tpex_data(date_str):
         if total_amt > 0:
             tpex_res["turnoverYi"] = round(total_amt / 1e8, 2)
 
-    # 3. 上櫃三大法人買賣金額彙總 (TPEx OpenAPI tpex_3insti_summary)
     tpex_inst_list = get_json("https://www.tpex.org.tw/openapi/v1/tpex_3insti_summary", sleep_after=0.6)
     if isinstance(tpex_inst_list, list) and tpex_inst_list:
         f_total, f_main, f_dlr = None, 0.0, 0.0
@@ -1045,27 +1049,87 @@ def fetch_tpex_data(date_str):
     return tpex_res
 
 
+def _resolve_active_front_contract(fut_rows, date_str, cid, idx_date, idx_contract, idx_month, idx_close, idx_chg, idx_pct, idx_sess):
+    """
+    解析近月活躍合約日盤收盤與漲跌（修正每月第 3 個星期三結算日換月時，舊合約收盤價為 '-' 或跨合約相減導致漲跌失真的問題）：
+    1. 過濾出當日一般交易時段、非跨月價差單、且收盤價 > 0 的合約，並依到期月份升冪排列取最近月合約。
+    2. 比對同一到期月份合約在前一交易日一般盤的收盤價；若期交所報表漲跌欄出現異常/跨合約跳空，改以同合約同月收盤價差計算。
+    """
+    def norm_d(s):
+        ps = s.replace("/", "-").split("-")
+        return f"{int(ps[0]):04d}-{int(ps[1]):02d}-{int(ps[2]):02d}" if len(ps) == 3 else s
+
+    regular_all = [
+        r for r in fut_rows[1:]
+        if len(r) > idx_close
+        and r[idx_contract] == cid
+        and (idx_sess >= len(r) or r[idx_sess] in ("一般", ""))
+        and "/" not in r[idx_month]
+        and parse_int(r[idx_close]) > 0
+    ]
+    today_rows = [r for r in regular_all if norm_d(r[idx_date]) == date_str]
+    if not today_rows:
+        return 0, 0, 0.0, ""
+
+    today_rows.sort(key=lambda r: r[idx_month].strip())
+    front = today_rows[0]
+    front_month = front[idx_month].strip()
+    c_val = parse_int(front[idx_close])
+    d_val = parse_int(front[idx_chg])
+    p_val = parse_float(front[idx_pct])
+
+    # 在已抓取的近幾日資料中尋找「同合約月份」的前一交易日收盤價做交叉驗證
+    same_month_prev = [
+        r for r in regular_all
+        if norm_d(r[idx_date]) < date_str and r[idx_month].strip() == front_month
+    ]
+    if same_month_prev:
+        same_month_prev.sort(key=lambda r: norm_d(r[idx_date]))
+        prev_close = parse_int(same_month_prev[-1][idx_close])
+        if prev_close > 0:
+            expected_diff = c_val - prev_close
+            # 若報表漲跌缺失，或與同合約實際價差偏離超過 150 點（常見於結算換月基準錯位），改用同合約實際價差
+            if d_val == 0 and expected_diff != 0:
+                d_val = expected_diff
+                p_val = round(d_val / prev_close * 100.0, 2)
+            elif abs(d_val - expected_diff) > 150:
+                print(
+                    f"[WARN] {cid} ({front_month}) reported change {d_val:+d} diverges from same-month diff "
+                    f"{expected_diff:+d} (prev={prev_close}, curr={c_val}); correcting to same-month diff."
+                )
+                d_val = expected_diff
+                p_val = round(d_val / prev_close * 100.0, 2)
+
+    if p_val == 0.0 and (c_val - d_val) > 0:
+        p_val = round(d_val / (c_val - d_val) * 100.0, 2)
+
+    return c_val, d_val, round(p_val, 2), front_month
+
+
 def fetch_taifex_data(date_str):
     """
     抓取期交所三大法人期貨未平倉、台指期/微台日盤與夜盤(盤後)行情、小台/微台散戶多空比與選擇權 P/C Ratio
     """
     dt_curr = datetime.strptime(date_str, "%Y-%m-%d")
     slash_date = dt_curr.strftime("%Y/%m/%d")
-    prev_1d = (dt_curr - timedelta(days=4)).strftime("%Y/%m/%d")
+    prev_1d = (dt_curr - timedelta(days=5)).strftime("%Y/%m/%d")
     next_1d = (dt_curr + timedelta(days=4)).strftime("%Y/%m/%d")
     start_14d = (dt_curr - timedelta(days=14)).strftime("%Y/%m/%d")
     start_55d = (dt_curr - timedelta(days=55)).strftime("%Y/%m/%d")
 
     fut_res = {
+        "txContractMonth": "",
         "txClose": 0,
         "txChange": 0,
         "txChangePct": 0.0,
+        "txNightDate": "",
         "txNightClose": 0,
         "txNightChange": 0,
         "txNightChangePct": 0.0,
         "tmfClose": 0,
         "tmfChange": 0,
         "tmfChangePct": 0.0,
+        "tmfNightDate": "",
         "tmfNightClose": 0,
         "tmfNightChange": 0,
         "tmfNightChangePct": 0.0,
@@ -1074,6 +1138,8 @@ def fetch_taifex_data(date_str):
         "tmfTotalOI": 0,
         "foreignTxOI": 0,
         "foreignTxDiff": 0,
+        "foreignTxOiAction": "",
+        "foreignTxOiDeltaAbs": 0,
         "trustTxOI": 0,
         "trustTxDiff": 0,
         "dealerTxOI": 0,
@@ -1109,7 +1175,6 @@ def fetch_taifex_data(date_str):
                 r_date = r_date_raw
             prod = r[1]
             identity = r[2]
-            trade_net = parse_int(r[7])
             net_oi = parse_int(r[13])
 
             if prod == "臺股期貨":
@@ -1124,13 +1189,10 @@ def fetch_taifex_data(date_str):
                 if prod == "臺股期貨":
                     if "外資" in identity:
                         fut_res["foreignTxOI"] = net_oi
-                        fut_res["foreignTxDiff"] = trade_net
                     elif "投信" in identity:
                         fut_res["trustTxOI"] = net_oi
-                        fut_res["trustTxDiff"] = trade_net
                     elif "自營商" in identity:
                         fut_res["dealerTxOI"] = net_oi
-                        fut_res["dealerTxDiff"] = trade_net
                 elif prod == "小型臺指期貨":
                     if "外資" in identity:
                         fut_res["foreignMtxOI"] = net_oi
@@ -1194,6 +1256,10 @@ def fetch_taifex_data(date_str):
                     elif "自營商" in identity:
                         fut_res["dealerTmfOI"] = net_oi
 
+    oi_action, oi_abs, _ = describe_foreign_tx_oi_change(fut_res["foreignTxOI"], fut_res["foreignTxDiff"])
+    fut_res["foreignTxOiAction"] = oi_action
+    fut_res["foreignTxOiDeltaAbs"] = oi_abs
+
     # --- 2. 台指期/小台/微台日盤(一般)與夜盤(盤後)行情 ---
     for cid in ("TX", "MTX", "TMF"):
         fut_rows = post_csv_rows(
@@ -1220,7 +1286,7 @@ def fetch_taifex_data(date_str):
                 ps = s.replace("/", "-").split("-")
                 return f"{int(ps[0]):04d}-{int(ps[1]):02d}-{int(ps[2]):02d}" if len(ps) == 3 else s
 
-            regular_rows = [
+            regular_oi_rows = [
                 r for r in fut_rows[1:]
                 if len(r) > idx_oi
                 and norm_d(r[idx_date]) == date_str
@@ -1237,27 +1303,30 @@ def fetch_taifex_data(date_str):
                 and parse_int(r[idx_close]) > 0
             ]
 
-            total_oi = sum(parse_int(r[idx_oi]) for r in regular_rows)
+            total_oi = sum(parse_int(r[idx_oi]) for r in regular_oi_rows)
             if cid == "TX":
                 fut_res["txTotalOI"] = total_oi
-                if regular_rows:
-                    front = regular_rows[0]
-                    c_val = parse_int(front[idx_close])
-                    d_val = parse_int(front[idx_chg])
-                    p_val = parse_float(front[idx_pct])
-                    if p_val == 0.0 and (c_val - d_val) > 0:
-                        p_val = round(d_val / (c_val - d_val) * 100.0, 2)
-                    fut_res["txClose"] = c_val
-                    fut_res["txChange"] = d_val
-                    fut_res["txChangePct"] = round(p_val, 2)
+                c_val, d_val, p_val, f_month = _resolve_active_front_contract(
+                    fut_rows, date_str, cid, idx_date, idx_contract, idx_month, idx_close, idx_chg, idx_pct, idx_sess
+                )
+                fut_res["txContractMonth"] = f_month
+                fut_res["txClose"] = c_val
+                fut_res["txChange"] = d_val
+                fut_res["txChangePct"] = p_val
+
                 if night_rows:
                     latest_nd = max(norm_d(r[idx_date]) for r in night_rows)
-                    n_front = [r for r in night_rows if norm_d(r[idx_date]) == latest_nd][0]
+                    n_candidates = sorted(
+                        [r for r in night_rows if norm_d(r[idx_date]) == latest_nd],
+                        key=lambda r: r[idx_month].strip(),
+                    )
+                    n_front = n_candidates[0]
                     nc = parse_int(n_front[idx_close])
                     nd = parse_int(n_front[idx_chg])
                     np_val = parse_float(n_front[idx_pct])
                     if np_val == 0.0 and (nc - nd) > 0:
                         np_val = round(nd / (nc - nd) * 100.0, 2)
+                    fut_res["txNightDate"] = latest_nd
                     fut_res["txNightClose"] = nc
                     fut_res["txNightChange"] = nd
                     fut_res["txNightChangePct"] = round(np_val, 2)
@@ -1265,24 +1334,26 @@ def fetch_taifex_data(date_str):
                 fut_res["mtxTotalOI"] = total_oi
             elif cid == "TMF":
                 fut_res["tmfTotalOI"] = total_oi
-                if regular_rows:
-                    front = regular_rows[0]
-                    c_val = parse_int(front[idx_close])
-                    d_val = parse_int(front[idx_chg])
-                    p_val = parse_float(front[idx_pct])
-                    if p_val == 0.0 and (c_val - d_val) > 0:
-                        p_val = round(d_val / (c_val - d_val) * 100.0, 2)
-                    fut_res["tmfClose"] = c_val
-                    fut_res["tmfChange"] = d_val
-                    fut_res["tmfChangePct"] = round(p_val, 2)
+                c_val, d_val, p_val, _ = _resolve_active_front_contract(
+                    fut_rows, date_str, cid, idx_date, idx_contract, idx_month, idx_close, idx_chg, idx_pct, idx_sess
+                )
+                fut_res["tmfClose"] = c_val
+                fut_res["tmfChange"] = d_val
+                fut_res["tmfChangePct"] = p_val
+
                 if night_rows:
                     latest_nd = max(norm_d(r[idx_date]) for r in night_rows)
-                    n_front = [r for r in night_rows if norm_d(r[idx_date]) == latest_nd][0]
+                    n_candidates = sorted(
+                        [r for r in night_rows if norm_d(r[idx_date]) == latest_nd],
+                        key=lambda r: r[idx_month].strip(),
+                    )
+                    n_front = n_candidates[0]
                     nc = parse_int(n_front[idx_close])
                     nd = parse_int(n_front[idx_chg])
                     np_val = parse_float(n_front[idx_pct])
                     if np_val == 0.0 and (nc - nd) > 0:
                         np_val = round(nd / (nc - nd) * 100.0, 2)
+                    fut_res["tmfNightDate"] = latest_nd
                     fut_res["tmfNightClose"] = nc
                     fut_res["tmfNightChange"] = nd
                     fut_res["tmfNightChangePct"] = round(np_val, 2)
@@ -1294,12 +1365,15 @@ def fetch_taifex_data(date_str):
                 r for r in daily_fut
                 if str(r.get("Contract", "")).strip() == "TX"
                 and "/" not in str(r.get("ContractMonth(Week)", ""))
+                and parse_int(r.get("Close")) > 0
             ]
+            tx_rows.sort(key=lambda r: str(r.get("ContractMonth(Week)", "")).strip())
             if tx_rows:
                 front = tx_rows[0]
                 close_p = parse_int(front.get("Close"))
                 chg_p = parse_int(front.get("Change"))
                 prev_p = close_p - chg_p
+                fut_res["txContractMonth"] = str(front.get("ContractMonth(Week)", "")).strip()
                 fut_res["txClose"] = close_p
                 fut_res["txChange"] = chg_p
                 fut_res["txChangePct"] = round(chg_p / prev_p * 100.0, 2) if prev_p > 0 else 0.0
@@ -1330,9 +1404,10 @@ def fetch_taifex_data(date_str):
             fut_res["pcrRatio"] = round(parse_float(latest_pcr.get("PutCallRatio"), 100.0), 2)
 
     print(
-        f"[INFO] TAIFEX: TX={fut_res['txClose']} ({fut_res['txChange']:+d}), "
-        f"NightTX={fut_res['txNightClose']} ({fut_res['txNightChange']:+d}), "
-        f"ForeignOI={fut_res['foreignTxOI']}, TrustOI={fut_res['trustTxOI']}, PCR={fut_res['pcrRatio']}%"
+        f"[INFO] TAIFEX: TX({fut_res['txContractMonth']})={fut_res['txClose']} ({fut_res['txChange']:+d}, {fut_res['txChangePct']:+.2f}%), "
+        f"NightTX[{fut_res['txNightDate']}]={fut_res['txNightClose']} ({fut_res['txNightChange']:+d}), "
+        f"ForeignOI={fut_res['foreignTxOI']} ({fut_res['foreignTxDiff']:+d} / {fut_res['foreignTxOiAction']} {fut_res['foreignTxOiDeltaAbs']}), "
+        f"PCR={fut_res['pcrRatio']}%"
     )
     return fut_res, foreign_tx_oi_by_date
 
@@ -1456,6 +1531,9 @@ def ensure_30d_macro_series(db, date_str, margin, futures, foreign_tx_oi_by_date
     prev_oi_rows = [m for m in sorted_series if m["date"] < date_str and m.get("foreignTxOI", 0) != 0]
     if prev_oi_rows and futures.get("foreignTxOI", 0) != 0:
         futures["foreignTxDiff"] = futures["foreignTxOI"] - prev_oi_rows[-1]["foreignTxOI"]
+        oi_action, oi_abs, _ = describe_foreign_tx_oi_change(futures["foreignTxOI"], futures["foreignTxDiff"])
+        futures["foreignTxOiAction"] = oi_action
+        futures["foreignTxOiDeltaAbs"] = oi_abs
     return sorted_series
 
 
@@ -1557,6 +1635,8 @@ def _generate_gemini_daily_notes(date_str, context_payload):
     prompt = (
         f"你是專業台股籌碼與衍生性商品分析師。請根據以下 {date_str} 的官方盤後數據，"
         "撰寫給投資人的「明日注意事項」，必須緊扣今日實際數字、類股與指標股，不可寫空泛套話。"
+        "注意區分「小台散戶多空比(MTX)」與「微台散戶多空比(TMF)」，切勿張冠李戴；"
+        "外資期貨淨口數變化請以 oiSummary 為準。"
         "請只輸出一個合法的 JSON 物件（不要加 markdown 標記），包含 3 個欄位："
         '{"headline": "一句話點出今日盤勢核心特徵與明日主軸（35字內）", '
         '"sectorFocus": "點名今日最強類股與外資/投信主要買賣超個股動向（55字內）", '
@@ -1668,10 +1748,19 @@ def build_tomorrow_brief(
 
     day_desc = f"加權{'收漲' if chg_pts >= 0 else '收跌'} {abs(chg_pts):.0f} 點（成交值 {turnover:,.0f} 億元）"
 
-    night_chg = futures.get("tmfNightChange") or futures.get("txNightChange") or 0
-    night_pct_val = futures.get("tmfNightChangePct") or futures.get("txNightChangePct") or 0.0
+    # 夜盤報價標註明確時段日期，避免 18:48 盤後更新時將「當日凌晨05:00收盤的前一夜盤」誤讀為「今日收盤後的夜盤」
+    use_tmf_night = bool(futures.get("tmfNightChange"))
+    night_chg = futures.get("tmfNightChange") if use_tmf_night else (futures.get("txNightChange") or 0)
+    night_pct_val = futures.get("tmfNightChangePct") if use_tmf_night else (futures.get("txNightChangePct") or 0.0)
+    night_date = (futures.get("tmfNightDate") if use_tmf_night else futures.get("txNightDate")) or ""
+
     if night_chg != 0:
-        night_desc = f"夜盤{'續強' if night_chg > 0 else '拉回'} {night_chg:+d} 點（{night_pct_val:+.2f}%）"
+        night_mmdd = night_date[5:].replace("-", "/") if len(night_date) >= 10 else ""
+        if night_date and night_date <= date_str:
+            night_label = f"{night_mmdd} 05:00收夜盤" if night_mmdd else "前一夜盤"
+        else:
+            night_label = f"{night_mmdd} 盤後夜盤" if night_mmdd else "夜盤"
+        night_desc = f"{night_label}{'走揚' if night_chg > 0 else '拉回'} {night_chg:+d} 點（{night_pct_val:+.2f}%）"
     elif tsm and tsm.get("changePct", 0) != 0:
         night_desc = f"台積電 ADR {tsm.get('changePct', 0):+.2f}%"
     else:
@@ -1688,36 +1777,34 @@ def build_tomorrow_brief(
     t_buy_names = "、".join(f"{s['name']}({s['trustNet']:+,d}張)" for s in top_trust_buy[:2]) if top_trust_buy else "無"
     f_sell_names = "、".join(f"{s['name']}({s['foreignNet']:+,d}張)" for s in top_foreign_sell[:2]) if top_foreign_sell else "無"
 
+    # 單一真實來源：統一使用 futures["foreignTxDiff"] 與 describe_foreign_tx_oi_change
     prev_records = [m for m in macro_series if m["date"] < date_str and m.get("foreignTxOI", 0) != 0]
     prev_fut = prev_records[-1] if prev_records else None
     prev_date_short = prev_fut["date"][5:].replace("-", "/") if prev_fut else "前日"
-    prev_oi = prev_fut["foreignTxOI"] if prev_fut else (futures["foreignTxOI"] - futures["foreignTxDiff"])
-    oi_delta = futures["foreignTxOI"] - prev_oi
+    oi_delta = int(futures["foreignTxDiff"])
+    oi_action, oi_abs, oi_good = describe_foreign_tx_oi_change(futures["foreignTxOI"], oi_delta)
 
-    if futures["foreignTxOI"] < 0:
-        oi_action = "空單減少" if oi_delta >= 0 else "空單增加"
-        oi_abs = abs(oi_delta)
-        oi_good = oi_delta >= 0
-    else:
-        oi_action = "多單增加" if oi_delta >= 0 else "多單減少"
-        oi_abs = abs(oi_delta)
-        oi_good = oi_delta >= 0
-
+    # 融資近 30 個交易日變化：先截取最近 31 筆有效交易日，確保起始日期與交易日數完全對應
     margin_date = margin.get("date") or date_str
     margin_mmdd = margin_date[5:].replace("-", "/")
     margin_valid = [
         m for m in macro_series
         if m["date"] <= margin_date and parse_float(m.get("marginBalanceYi")) > 0
     ]
-    base_30 = margin_valid[-31] if len(margin_valid) >= 31 else (margin_valid[0] if margin_valid else None)
+    margin_window = margin_valid[-31:]
+    base_30 = margin_window[0] if margin_window else None
     if base_30 and base_30["date"] != margin_date:
         m30_start_short = base_30["date"][5:].replace("-", "/")
         m30_diff = round(margin["marginBalanceYi"] - base_30["marginBalanceYi"], 2)
-        m30_count = len(margin_valid) - 1
+        m30_count = len(margin_window) - 1
     else:
         m30_start_short = margin_mmdd
         m30_diff = margin["marginChangeYi"]
         m30_count = 1
+
+    retail_mtx = futures.get("retailMtxRatio", 0.0)
+    retail_tmf = futures.get("retailTmfRatio", 0.0)
+    retail_sentiment_text = f"小台 {retail_mtx:+.1f}% / 微台 {retail_tmf:+.1f}%"
 
     ai_notes = _generate_gemini_daily_notes(
         date_str,
@@ -1726,14 +1813,21 @@ def build_tomorrow_brief(
             "institutions": inst,
             "futures": {
                 "foreignTxOI": futures["foreignTxOI"],
-                "oiDelta": oi_delta,
-                "nightChange": night_chg,
-                "retailMtxRatio": futures.get("retailMtxRatio"),
-                "retailTmfRatio": futures.get("retailTmfRatio"),
+                "foreignTxDiff": oi_delta,
+                "oiSummary": f"較 {prev_date_short} {oi_action} {oi_abs:,d} 口（淨口數單日變化 {oi_delta:+d} 口）",
+                "nightSession": night_desc,
+                "retailMtxRatio_小台散戶多空比": retail_mtx,
+                "retailTmfRatio_微台散戶多空比": retail_tmf,
                 "pcrRatio": futures.get("pcrRatio"),
             },
             "breadth": breadth,
-            "margin": {"balance": margin["marginBalanceYi"], "dailyChange": margin["marginChangeYi"], "m30Diff": m30_diff},
+            "margin": {
+                "date": margin_date,
+                "balance": margin["marginBalanceYi"],
+                "dailyChange": margin["marginChangeYi"],
+                "windowDays": m30_count,
+                "windowDiff": m30_diff,
+            },
             "topSectors": top_secs,
             "weakSectors": weak_secs,
             "topForeignBuy": top_foreign_buy[:3],
@@ -1764,7 +1858,6 @@ def build_tomorrow_brief(
             f"外資買超指標 {f_buy_names}、投信加碼 {t_buy_names}，外資調節 {f_sell_names}"
         )
 
-        retail_tmf = futures.get("retailTmfRatio", 0.0)
         pcr = futures.get("pcrRatio", 100.0)
         tips = []
         if chg_pts >= 0 and breadth_weak:
@@ -1783,7 +1876,7 @@ def build_tomorrow_brief(
         elif inst["foreign"] < -50 and oi_delta < 0:
             tips.append(f"外資期現貨同步偏空（空單增 {oi_abs:,d} 口），反彈宜減碼勿急於抄底")
         else:
-            tips.append(f"微台散戶多空比 {retail_tmf:+.1f}%、選擇權 P/C Ratio {pcr:.1f}%，留意盤中期現貨價差（{basis:+.1f} 點）變化")
+            tips.append(f"散戶多空比（{retail_sentiment_text}）、選擇權 P/C Ratio {pcr:.1f}%，留意盤中期現貨價差（{basis:+.1f} 點）變化")
 
         action_plan = "；".join(tips) + "。"
 
@@ -1793,9 +1886,13 @@ def build_tomorrow_brief(
         "regime": regime,
         "tacticalHint": tactical_hint,
         "prevDateShort": prev_date_short,
+        "oiDiff": oi_delta,
         "oiAction": oi_action,
         "oiDeltaAbs": oi_abs,
         "oiGood": oi_good,
+        "retailMtxRatio": retail_mtx,
+        "retailTmfRatio": retail_tmf,
+        "retailSentimentText": retail_sentiment_text,
         "m30Count": m30_count,
         "m30StartShort": m30_start_short,
         "m30EndShort": margin_mmdd,
