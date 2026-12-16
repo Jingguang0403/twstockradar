@@ -559,7 +559,14 @@ def _parse_twse_bfi_rows(json_obj):
             elif "外資自營商" in name:
                 out["foreignDealer"] = raw_ntd
                 seen_keys.add("foreignDealer")
-            elif name == "投信" or ("投信" in name and "合計" not in name):
+            elif name == "投信" or (
+                "投信" in name
+                and "合計" not in name
+                and "外資" not in name
+                and "自營" not in name
+            ):
+                if "trust" in seen_keys and out["trust"] != raw_ntd:
+                    print(f"[WARN] BFI82U duplicate trust row '{name}': {out['trust']:,.0f} -> {raw_ntd:,.0f}")
                 out["trust"] = raw_ntd
                 seen_keys.add("trust")
             elif "自營商(自行買賣)" in name or "自營商（自行買賣）" in name:
@@ -767,6 +774,12 @@ def fetch_twse_institutions(ymd, all_close_prices=None):
         )
         reg = _parse_twse_bfi_rows(reg_data)
         if reg["ok"]:
+            print(
+                f"[DEBUG] BFI82U raw NTD ({ymd}): foreignMain={reg['foreignMain']:,.0f}, "
+                f"foreignDealer={reg['foreignDealer']:,.0f}, trust={reg['trust']:,.0f}, "
+                f"dealerSelf={reg['dealerSelf']:,.0f}, dealerHedge={reg['dealerHedge']:,.0f}, "
+                f"rawTotal={reg['rawTotal']:,.0f}"
+            )
             break
         time.sleep(1.0)
 
