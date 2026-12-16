@@ -339,6 +339,40 @@ def parse_twse_mi_index(mi_data, industry_map):
                     "totalInstNet": 0,
                 }
 
+    all_securities = {}
+    for t in tables:
+        if "每日收盤行情" in t.get("title", ""):
+            for r in t.get("data", []):
+                s_code = str(r[0]).strip()
+                s_name = str(r[1]).strip()
+                if not s_code or not s_code.isalnum():
+                    continue
+                s_vol_shares = parse_float(r[2])
+                s_turnover_ntd = parse_float(r[4])
+                s_close = parse_float(r[8])
+                if s_close <= 0:
+                    continue
+                s_sign = str(r[9])
+                s_diff = apply_reported_sign(r[10], s_sign)
+                s_prev = s_close - s_diff
+                s_pct = round((s_diff / s_prev * 100.0), 2) if s_prev > 0 else 0.0
+                s_sector = "ETF" if s_code.startswith("00") else industry_map.get(s_code, "其他業")
+                all_securities[s_code] = {
+                    "code": s_code,
+                    "name": s_name,
+                    "sector": s_sector,
+                    "isEtf": s_code.startswith("00"),
+                    "close": round(s_close, 2),
+                    "change": round(s_diff, 2),
+                    "changePct": s_pct,
+                    "volumeLots": int(round(s_vol_shares / 1000.0)),
+                    "turnoverYi": round(s_turnover_ntd / 1e8, 2),
+                    "foreignNet": 0,
+                    "trustNet": 0,
+                    "dealerNet": 0,
+                    "totalInstNet": 0,
+                }
+
     total_stock_turnover = sum(sector_turnover_acc.values()) or 1.0
     sectors_list = []
     for sec_name, pct_val in sector_change_map.items():
@@ -362,6 +396,7 @@ def parse_twse_mi_index(mi_data, industry_map):
                 if c_code and c_px > 0:
                     all_close_prices[c_code] = c_px
 
+    stock_turnover_yi = round(total_stock_turnover / 1e8, 2)
     return {
         "allClosePrices": all_close_prices,
         "taiex": {
@@ -369,6 +404,7 @@ def parse_twse_mi_index(mi_data, industry_map):
             "change": taiex_change,
             "changePct": taiex_pct,
             "turnoverYi": total_turnover_yi,
+            "stockTurnoverYi": stock_turnover_yi,
         },
         "breadth": {
             "adv": adv_count,
@@ -1180,7 +1216,11 @@ def fetch_taifex_data(date_str):
         "txClose": 0,
         "txChange": 0,
         "txChangePct": 0.0,
+        "isSettlementDay": False,
+        "nextFrontContractMonth": "",
         "txNightDate": "",
+        "txNightSessionLabel": "",
+        "txNightIsPriorSession": False,
         "txNightClose": 0,
         "txNightChange": 0,
         "txNightChangePct": 0.0,
@@ -1393,6 +1433,19 @@ def fetch_taifex_data(date_str):
                         np_val = round(nd / (nc - nd) * 100.0, 2)
                     if c_val <= 0 or abs(nc - c_val) / float(c_val) <= 0.15:
                         fut_res["txNightDate"] = latest_nd
+                        try:
+                            _nd_dt = datetime.strptime(latest_nd, "%Y-%m-%d")
+                            _prev_d = (_nd_dt - timedelta(days=1)).strftime("%m/%d")
+                            _is_prior = latest_nd <= date_str
+                            fut_res["txNightIsPriorSession"] = _is_prior
+                            fut_res["txNightSessionLabel"] = (
+                                f"前一晚（{_prev_d} 盤後至 {latest_nd[5:].replace('-', '/')} 05:00 收盤）"
+                                if _is_prior
+                                else f"{latest_nd[5:].replace('-', '/')} 盤後交易時段"
+                            )
+                        except Exception:
+                            fut_res["txNightIsPriorSession"] = latest_nd <= date_str
+                            fut_res["txNightSessionLabel"] = f"至 {latest_nd[5:].replace('-', '/')} 05:00 收盤"
                         fut_res["txNightContractMonth"] = n_front[idx_month].strip()
                         fut_res["txNightClose"] = nc
                         fut_res["txNightChange"] = nd
@@ -1497,11 +1550,27 @@ def fetch_yahoo_market_data():
         params={"interval": "5m", "range": "1d"},
         sleep_after=0.4,
     )
+    intraday_low = None
+    intraday_high = None
     if twii and twii.get("chart", {}).get("result"):
         res0 = twii["chart"]["result"][0]
+        meta0 = res0.get("meta", {})
         timestamps = res0.get("timestamp", [])
-        closes = res0.get("indicators", {}).get("quote", [{}])[0].get("close", [])
-        vols = res0.get("indicators", {}).get("quote", [{}])[0].get("volume", [])
+        quote0 = res0.get("indicators", {}).get("quote", [{}])[0]
+        closes = quote0.get("close", [])
+        lows = quote0.get("low", [])
+        highs = quote0.get("high", [])
+        vols = quote0.get("volume", [])
+        valid_lows = [float(x) for x in lows if x is not None and float(x) > 0]
+        valid_highs = [float(x) for x in highs if x is not None and float(x) > 0]
+        if meta0.get("regularMarketDayLow"):
+            valid_lows.append(float(meta0["regularMarketDayLow"]))
+        if meta0.get("regularMarketDayHigh"):
+            valid_highs.append(float(meta0["regularMarketDayHigh"]))
+        if valid_lows:
+            intraday_low = round(min(valid_lows), 2)
+        if valid_highs:
+            intraday_high = round(max(valid_highs), 2)
         for ts, c, v in zip(timestamps, closes, vols):
             if c is not None:
                 dt_str = datetime.fromtimestamp(ts, tz=TST).strftime("%H:%M")
@@ -1559,7 +1628,7 @@ def fetch_yahoo_market_data():
             "sparkline": closes[-5:],
         })
 
-    return intraday_points, global_markets
+    return intraday_points, global_markets, {"dayLow": intraday_low, "dayHigh": intraday_high, "source": "Yahoo_5m_and_Meta"}
 
 
 def ensure_30d_macro_series(db, date_str, margin, futures, foreign_tx_oi_by_date):
@@ -1865,9 +1934,9 @@ def build_tomorrow_brief(
             try:
                 nd_dt = datetime.strptime(night_date, "%Y-%m-%d")
                 prev_nd_str = (nd_dt - timedelta(days=1)).strftime("%m/%d")
-                night_label = f"{prev_nd_str} 盤後交易時段（至 {night_mmdd} 05:00）{night_prod}" if night_mmdd else f"前{night_prod}"
+                night_label = f"前一晚（{prev_nd_str} 盤後至 {night_mmdd} 05:00 收盤）{night_prod}" if night_mmdd else f"前一晚{night_prod}"
             except Exception:
-                night_label = f"{night_mmdd} 05:00收{night_prod}" if night_mmdd else f"前{night_prod}"
+                night_label = f"前一晚（至 {night_mmdd} 05:00 收盤）{night_prod}" if night_mmdd else f"前一晚{night_prod}"
         else:
             night_label = f"{night_mmdd} 盤後交易時段{night_prod}" if night_mmdd else night_prod
         night_desc = f"{night_label}{'走揚' if night_chg > 0 else '拉回'} {night_chg:+d} 點（{night_pct_val:+.2f}%）"
@@ -2074,7 +2143,34 @@ def main():
     margin = fetch_latest_available_twse_margin(ymd, db.get("macroSeries", []), db.get("history", {}))
     tpex = fetch_tpex_data(date_str)
     futures, foreign_tx_oi_by_date = fetch_taifex_data(date_str)
-    intraday, global_markets = fetch_yahoo_market_data()
+    intraday, global_markets, day_range = fetch_yahoo_market_data()
+    if isinstance(day_range, dict):
+        if day_range.get("dayLow") is not None:
+            parsed["taiex"]["dayLow"] = day_range["dayLow"]
+        if day_range.get("dayHigh") is not None:
+            parsed["taiex"]["dayHigh"] = day_range["dayHigh"]
+        parsed["taiex"]["dayRangeSource"] = day_range.get("source", "")
+
+    #  Populate institutional net flows for allSecurities (including ETFs) from T86 if available
+    all_sec = parsed.get("allSecurities") or {}
+    if all_sec:
+        t86_f, t86_r = _fetch_t86_table(ymd)
+        if t86_r:
+            i_f = next((i for i, f in enumerate(t86_f) if "外陸資買賣超股數" in str(f)), 4)
+            i_fd = next((i for i, f in enumerate(t86_f) if "外資自營商買賣超股數" in str(f)), 7)
+            i_t = next((i for i, f in enumerate(t86_f) if "投信買賣超股數" in str(f)), 10)
+            i_d = next((i for i, f in enumerate(t86_f) if str(f).strip() == "自營商買賣超股數"), 11)
+            for row in t86_r:
+                if not row:
+                    continue
+                sc = str(row[0]).strip()
+                if sc in all_sec:
+                    fm = parse_float(row[i_f]) / 1000.0 if i_f < len(row) else 0.0
+                    fd = parse_float(row[i_fd]) / 1000.0 if i_fd < len(row) else 0.0
+                    all_sec[sc]["foreignNet"] = int(round(fm + fd))
+                    all_sec[sc]["trustNet"] = int(round(parse_float(row[i_t]) / 1000.0)) if i_t < len(row) else 0
+                    all_sec[sc]["dealerNet"] = int(round(parse_float(row[i_d]) / 1000.0)) if i_d < len(row) else 0
+                    all_sec[sc]["totalInstNet"] = all_sec[sc]["foreignNet"] + all_sec[sc]["trustNet"] + all_sec[sc]["dealerNet"]
 
     liquid_stocks = [s for s in parsed["stocks"].values() if s["volumeLots"] >= 800]
     top_gainers = sorted(liquid_stocks, key=lambda x: x["changePct"], reverse=True)[:8]
@@ -2083,6 +2179,12 @@ def main():
     top_foreign_sell = sorted(liquid_stocks, key=lambda x: x["foreignNet"])[:8]
     top_trust_buy = sorted(liquid_stocks, key=lambda x: x["trustNet"], reverse=True)[:8]
     top_trust_sell = sorted(liquid_stocks, key=lambda x: x["trustNet"])[:8]
+
+    liquid_all = [s for s in all_sec.values() if s["volumeLots"] >= 800]
+    top_foreign_buy_all = sorted(liquid_all, key=lambda x: x["foreignNet"], reverse=True)[:8]
+    top_foreign_sell_all = sorted(liquid_all, key=lambda x: x["foreignNet"])[:8]
+    top_trust_buy_all = sorted(liquid_all, key=lambda x: x["trustNet"], reverse=True)[:8]
+    top_trust_sell_all = sorted(liquid_all, key=lambda x: x["trustNet"])[:8]
 
     macro_series = ensure_30d_macro_series(db, date_str, margin, futures, foreign_tx_oi_by_date)
     score, regime, ai_summary, tomorrow_brief = build_tomorrow_brief(
@@ -2135,6 +2237,10 @@ def main():
         "topForeignSell": top_foreign_sell,
         "topTrustBuy": top_trust_buy,
         "topTrustSell": top_trust_sell,
+        "topForeignBuyAll": top_foreign_buy_all,
+        "topForeignSellAll": top_foreign_sell_all,
+        "topTrustBuyAll": top_trust_buy_all,
+        "topTrustSellAll": top_trust_sell_all,
         "stocks": parsed["stocks"],
     }
 
