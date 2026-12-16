@@ -478,7 +478,7 @@ def _contains_prompt_leak(text):
 def _parse_twse_bfi_rows(json_obj):
     """
     解析 TWSE BFI82U 報表列，回傳各身分買賣差額與原始合計 (單位：元)。
-    自動清除半形與全形空白。
+    自動清除半形與全形空白，並依 fields 動態定位「買賣差額」欄位（預設第 4 欄 index=3）。
     """
     out = {
         "foreignMain": 0.0,
@@ -492,41 +492,48 @@ def _parse_twse_bfi_rows(json_obj):
     if not isinstance(json_obj, dict) or json_obj.get("stat") != "OK":
         return out
 
-    candidate_rows = []
-    if isinstance(json_obj.get("data"), list):
-        candidate_rows.extend(json_obj["data"])
+    candidate_blocks = []
+    if isinstance(json_obj.get("data"), list) and json_obj["data"]:
+        candidate_blocks.append((json_obj.get("fields", []), json_obj["data"]))
     if isinstance(json_obj.get("tables"), list):
         for tbl in json_obj["tables"]:
-            if isinstance(tbl, dict) and isinstance(tbl.get("data"), list):
-                candidate_rows.extend(tbl["data"])
+            if isinstance(tbl, dict) and isinstance(tbl.get("data"), list) and tbl["data"]:
+                candidate_blocks.append((tbl.get("fields", []), tbl["data"]))
 
-    if not candidate_rows:
+    if not candidate_blocks:
         return out
 
     matched_any = False
-    for r in candidate_rows:
-        if not r or len(r) < 4:
-            continue
-        name = re.sub(r"\s+", "", str(r[0]))
-        raw_ntd = parse_float(r[3])
-        if "外資及陸資(不含外資自營商)" in name or "外資及陸資（不含外資自營商）" in name:
-            out["foreignMain"] = raw_ntd
-            matched_any = True
-        elif "外資自營商" in name:
-            out["foreignDealer"] = raw_ntd
-            matched_any = True
-        elif name == "投信" or ("投信" in name and "合計" not in name):
-            out["trust"] = raw_ntd
-            matched_any = True
-        elif "自營商(自行買賣)" in name or "自營商（自行買賣）" in name:
-            out["dealerSelf"] = raw_ntd
-            matched_any = True
-        elif "自營商(避險)" in name or "自營商（避險）" in name:
-            out["dealerHedge"] = raw_ntd
-            matched_any = True
-        elif "合計" in name and "外資" not in name and "自營" not in name:
-            out["rawTotal"] = raw_ntd
-            matched_any = True
+    for fields, rows in candidate_blocks:
+        diff_idx = 3
+        if isinstance(fields, list) and fields:
+            for idx, col_name in enumerate(fields):
+                if "買賣差額" in re.sub(r"\s+", "", str(col_name)):
+                    diff_idx = idx
+                    break
+        for r in rows:
+            if not r or len(r) <= diff_idx:
+                continue
+            name = re.sub(r"\s+", "", str(r[0]))
+            raw_ntd = parse_float(r[diff_idx])
+            if "外資及陸資(不含外資自營商)" in name or "外資及陸資（不含外資自營商）" in name:
+                out["foreignMain"] = raw_ntd
+                matched_any = True
+            elif "外資自營商" in name:
+                out["foreignDealer"] = raw_ntd
+                matched_any = True
+            elif name == "投信" or ("投信" in name and "合計" not in name):
+                out["trust"] = raw_ntd
+                matched_any = True
+            elif "自營商(自行買賣)" in name or "自營商（自行買賣）" in name:
+                out["dealerSelf"] = raw_ntd
+                matched_any = True
+            elif "自營商(避險)" in name or "自營商（避險）" in name:
+                out["dealerHedge"] = raw_ntd
+                matched_any = True
+            elif name == "合計" or ("合計" in name and "外資" not in name and "自營" not in name and "三大法人" not in name):
+                out["rawTotal"] = raw_ntd
+                matched_any = True
 
     out["ok"] = matched_any
     return out
@@ -1522,13 +1529,21 @@ def fetch_yahoo_market_data():
         prev = round(float(meta.get("chartPreviousClose", closes[-2] if len(closes) >= 2 else price)), 2)
         chg = round(price - prev, 2)
         pct = round((chg / prev * 100.0), 2) if prev > 0 else 0.0
+        first_5d = round(float(closes[0]), 2) if closes else price
+        chg_5d = round(price - first_5d, 2)
+        pct_5d = round((chg_5d / first_5d * 100.0), 2) if first_5d > 0 else 0.0
         global_markets.append({
             "symbol": sym,
             "name": label,
             "category": cat,
+            "latestClose": price,
             "price": price,
+            "dailyChange": chg,
+            "dailyChangePct": pct,
             "change": chg,
             "changePct": pct,
+            "fiveDayChange": chg_5d,
+            "fiveDayChangePct": pct_5d,
             "sparkline": closes[-5:],
         })
 
@@ -1835,9 +1850,14 @@ def build_tomorrow_brief(
     if night_chg != 0:
         night_mmdd = night_date[5:].replace("-", "/") if len(night_date) >= 10 else ""
         if night_date and night_date <= date_str:
-            night_label = f"{night_mmdd} 05:00收{night_prod}" if night_mmdd else f"前{night_prod}"
+            try:
+                nd_dt = datetime.strptime(night_date, "%Y-%m-%d")
+                prev_nd_str = (nd_dt - timedelta(days=1)).strftime("%m/%d")
+                night_label = f"{prev_nd_str} 盤後交易時段（至 {night_mmdd} 05:00）{night_prod}" if night_mmdd else f"前{night_prod}"
+            except Exception:
+                night_label = f"{night_mmdd} 05:00收{night_prod}" if night_mmdd else f"前{night_prod}"
         else:
-            night_label = f"{night_mmdd} 盤後{night_prod}" if night_mmdd else night_prod
+            night_label = f"{night_mmdd} 盤後交易時段{night_prod}" if night_mmdd else night_prod
         night_desc = f"{night_label}{'走揚' if night_chg > 0 else '拉回'} {night_chg:+d} 點（{night_pct_val:+.2f}%）"
     elif tsm and tsm.get("changePct", 0) != 0:
         night_desc = f"台積電 ADR {tsm.get('changePct', 0):+.2f}%"
@@ -1862,7 +1882,7 @@ def build_tomorrow_brief(
     oi_delta = int(futures["foreignTxDiff"])
     oi_action, oi_abs, oi_good = describe_foreign_tx_oi_change(futures["foreignTxOI"], oi_delta)
 
-    # 融資近 30 個交易日變化：先截取最近 31 筆有效交易日，確保起始日期與交易日數完全對應
+    # 融資近 30 個交易日變化：先截取最近 31 筆有效交易日，並檢查是否出現跨單位/異常跳動
     margin_date = margin.get("date") or date_str
     margin_mmdd = margin_date[5:].replace("-", "/")
     margin_valid = [
@@ -1871,9 +1891,18 @@ def build_tomorrow_brief(
     ]
     margin_window = margin_valid[-31:]
     base_30 = margin_window[0] if margin_window else None
+    m30_anomaly = False
     if base_30 and base_30["date"] != margin_date:
         m30_start_short = base_30["date"][5:].replace("-", "/")
-        m30_diff = round(margin["marginBalanceYi"] - base_30["marginBalanceYi"], 2)
+        curr_m_val = parse_float(margin.get("marginBalanceYi"))
+        base_m_val = parse_float(base_30.get("marginBalanceYi"))
+        raw_m_diff = round(curr_m_val - base_m_val, 2)
+        if base_m_val > 0 and (abs(raw_m_diff) > 1000.0 or abs(raw_m_diff) / base_m_val > 0.50):
+            m30_anomaly = True
+            m30_diff = 0.0
+            print(f"[WARN] Margin 30d diff anomaly detected ({base_30['date']}={base_m_val} -> {margin_date}={curr_m_val}, diff={raw_m_diff}); masking suspicious diff.")
+        else:
+            m30_diff = raw_m_diff
         m30_count = len(margin_window) - 1
     else:
         m30_start_short = margin_mmdd
@@ -1899,12 +1928,21 @@ def build_tomorrow_brief(
                 "pcrRatio": futures.get("pcrRatio"),
             },
             "breadth": breadth,
+            "dataProvenance": {
+                "spotAndInstDate": date_str,
+                "futuresDayDate": futures.get("dayDate") or date_str,
+                "futuresNightDate": futures.get("txNightDate") or futures.get("tmfNightDate") or "",
+                "marginDate": margin_date,
+            },
             "margin": {
                 "date": margin_date,
                 "balance": margin["marginBalanceYi"],
                 "dailyChange": margin["marginChangeYi"],
+                "windowStartShort": m30_start_short,
+                "windowEndShort": margin_mmdd,
                 "windowDays": m30_count,
                 "windowDiff": m30_diff,
+                "anomaly": m30_anomaly,
             },
             "topSectors": top_secs,
             "weakSectors": weak_secs,
