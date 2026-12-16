@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-台股雷達 TWStockRadar — 官方盤後數據自動抓取與整合腳本 (v9 結算日與籌碼口徑精準修正版)
+台股雷達 TWStockRadar — 官方盤後數據自動抓取與整合腳本 (v10 融資30日波段顯示、Gemini模型與夜盤時段標示修正版)
 資料來源：
 1. 臺灣證券交易所 (TWSE OpenAPI / RWD JSON：含 BFI82U 全市場三大法人買賣金額統計 + T86 個股明細)
 2. 證券櫃檯買賣中心 (TPEx OpenAPI / DailyTrade JSON)
@@ -1452,13 +1452,13 @@ def fetch_taifex_data(date_str):
                             _is_prior = latest_nd <= date_str
                             fut_res["txNightIsPriorSession"] = _is_prior
                             fut_res["txNightSessionLabel"] = (
-                                f"前一晚（{_prev_d} 盤後至 {latest_nd[5:].replace('-', '/')} 05:00 收盤）"
+                                f"至 {latest_nd[5:].replace('-', '/')} 05:00 收盤（前一晚 {_prev_d} 盤後夜盤）"
                                 if _is_prior
                                 else f"{latest_nd[5:].replace('-', '/')} 盤後交易時段"
                             )
                         except Exception:
                             fut_res["txNightIsPriorSession"] = latest_nd <= date_str
-                            fut_res["txNightSessionLabel"] = f"至 {latest_nd[5:].replace('-', '/')} 05:00 收盤"
+                            fut_res["txNightSessionLabel"] = f"至 {latest_nd[5:].replace('-', '/')} 05:00 收盤（前一晚夜盤）"
                         fut_res["txNightContractMonth"] = n_front[idx_month].strip()
                         fut_res["txNightClose"] = nc
                         fut_res["txNightChange"] = nd
@@ -1732,12 +1732,15 @@ def _discover_gemini_models(api_key):
         print(f"[WARN] ListModels failed: {e}")
 
     preferred_order = [
+        "gemini-3-flash-preview",
+        "gemini-flash-latest",
+        "gemini-3.1-flash-lite-preview",
+        "gemini-3.1-flash-lite",
+        "gemini-flash-lite-latest",
+        "gemini-2.0-flash",
+        "gemini-2.0-flash-lite",
         "gemini-2.5-flash",
         "gemini-2.5-flash-lite",
-        "gemini-2.0-flash",
-        "gemini-flash-latest",
-        "gemini-3-flash-preview",
-        "gemini-2.0-flash-lite",
         "gemini-pro-latest",
     ]
     ordered = []
@@ -1826,19 +1829,19 @@ def _generate_gemini_daily_notes(date_str, context_payload):
         "x-goog-api-key": api_key,
     }
 
-    for model_name in models_to_try[:5]:
+    for model_name in models_to_try[:6]:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
         configs_to_try = []
         if "2.5" in model_name:
             configs_to_try.append({
                 "temperature": 0.55,
-                "maxOutputTokens": 1200,
+                "maxOutputTokens": 4096,
                 "responseMimeType": "application/json",
                 "thinkingConfig": {"thinkingBudget": 0},
             })
         configs_to_try.append({
             "temperature": 0.55,
-            "maxOutputTokens": 2048,
+            "maxOutputTokens": 4096,
             "responseMimeType": "application/json",
         })
 
@@ -1848,7 +1851,7 @@ def _generate_gemini_daily_notes(date_str, context_payload):
                 "generationConfig": gen_cfg,
             }
             try:
-                resp = SESSION.post(url, headers=headers, json=body, timeout=45)
+                resp = SESSION.post(url, headers=headers, json=body, timeout=20)
                 if resp.status_code == 200:
                     resp_json = resp.json()
                     candidates = resp_json.get("candidates") or []
@@ -1947,9 +1950,9 @@ def build_tomorrow_brief(
             try:
                 nd_dt = datetime.strptime(night_date, "%Y-%m-%d")
                 prev_nd_str = (nd_dt - timedelta(days=1)).strftime("%m/%d")
-                night_label = f"前一晚（{prev_nd_str} 盤後至 {night_mmdd} 05:00 收盤）{night_prod}" if night_mmdd else f"前一晚{night_prod}"
+                night_label = f"至 {night_mmdd} 05:00 收盤（前一晚 {prev_nd_str} 盤後{night_prod}）" if night_mmdd else f"前一晚{night_prod}"
             except Exception:
-                night_label = f"前一晚（至 {night_mmdd} 05:00 收盤）{night_prod}" if night_mmdd else f"前一晚{night_prod}"
+                night_label = f"至 {night_mmdd} 05:00 收盤（前一晚{night_prod}）" if night_mmdd else f"前一晚{night_prod}"
         else:
             night_label = f"{night_mmdd} 盤後交易時段{night_prod}" if night_mmdd else night_prod
         night_desc = f"{night_label}{'走揚' if night_chg > 0 else '拉回'} {night_chg:+d} 點（{night_pct_val:+.2f}%）"
@@ -1993,7 +1996,7 @@ def build_tomorrow_brief(
         curr_m_val = parse_float(margin.get("marginBalanceYi"))
         base_m_val = parse_float(base_30.get("marginBalanceYi"))
         raw_m_diff = round(curr_m_val - base_m_val, 2)
-        if base_m_val > 0 and (abs(raw_m_diff) > 1000.0 or abs(raw_m_diff) / base_m_val > 0.50):
+        if curr_m_val <= 0 or base_m_val <= 0 or abs(raw_m_diff) > 50000.0:
             m30_anomaly = True
             m30_status = "anomaly"
             m30_label = "資料異常／無法計算"
