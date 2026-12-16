@@ -456,6 +456,25 @@ def _extract_twse_fields_and_rows(json_obj):
     return [], []
 
 
+def _contains_prompt_leak(text):
+    """偵測模型提示詞、指令殘留或內部檢查字眼。"""
+    if not text:
+        return False
+    patterns = [
+        r"final check",
+        r"no markdown",
+        r"let's ensure",
+        r"請只輸出一個合法的\s*json",
+        r"不要加\s*markdown",
+        r"ensure_ascii",
+        r"```json",
+        r"```",
+        r"\bjson\b",
+    ]
+    lowered = str(text).lower()
+    return any(re.search(pat, lowered, flags=re.I) for pat in patterns)
+
+
 def _parse_twse_bfi_rows(json_obj):
     """
     解析 TWSE BFI82U 報表列，回傳各身分買賣差額與原始合計 (單位：元)。
@@ -670,9 +689,13 @@ def fetch_twse_institutions(ymd, all_close_prices=None):
     抓取集中市場三大法人買賣金額統計：
     1. 第一順位（官方完整全市場口徑）：證交所 BFI82U 已包含一般交易、盤後定價、鉅額交易與零股交易，
        不再重複累加 BFIAUU 或 TWT44U-T86 差額。先以原始「元」加總再除以 1e8，避免 0.01 億四捨五入誤差。
-    2. 第二順位（備援降級）：僅在 BFI82U 尚未更新或異常時，改用鉅亨網 / HiStock / 聚財網全市場彙總。
+    2. 第二順位（備援降級）：僅在 BFI82U 多次重試仍未更新或異常時，改用鉅亨網 / HiStock / 聚財網全市場彙總，
+       並標註資料來源與日期，避免混用不同口徑計算合計。
     """
+    formatted_date = f"{ymd[:4]}-{ymd[4:6]}-{ymd[6:8]}" if len(ymd) == 8 else ymd
     res = {
+        "date": formatted_date,
+        "dataSource": "init",
         "foreign": 0.0,
         "foreignMain": 0.0,
         "foreignDealer": 0.0,
@@ -686,12 +709,18 @@ def fetch_twse_institutions(ymd, all_close_prices=None):
         "_reconcileSource": "init",
     }
 
-    reg_data = get_json(
-        "https://www.twse.com.tw/rwd/zh/fund/BFI82U",
-        params={"response": "json", "dayDate": ymd, "type": "day"},
-        sleep_after=0.8,
-    )
-    reg = _parse_twse_bfi_rows(reg_data)
+    reg = {"ok": False}
+    for attempt in range(2):
+        reg_data = get_json(
+            "https://www.twse.com.tw/rwd/zh/fund/BFI82U",
+            params={"response": "json", "dayDate": ymd, "type": "day"},
+            retries=2,
+            sleep_after=0.9,
+        )
+        reg = _parse_twse_bfi_rows(reg_data)
+        if reg["ok"]:
+            break
+        time.sleep(1.0)
 
     t86_fields, t86_rows = _fetch_t86_table(ymd)
     res["_t86Fields"] = t86_fields
@@ -716,19 +745,26 @@ def fetch_twse_institutions(ymd, all_close_prices=None):
         res["dealerHedge"] = round(reg["dealerHedge"] / 1e8, 2)
         res["dealer"] = round(total_dealer / 1e8, 2)
         res["total"] = round(raw_total_ntd / 1e8, 2)
+        res["dataSource"] = "TWSE_BFI82U"
         res["_reconcileSource"] = "TWSE_BFI82U"
     else:
         pub_inst = _fetch_public_full_market_institutions(ymd)
         if pub_inst:
-            res["foreign"] = pub_inst["foreign"]
-            res["foreignMain"] = pub_inst["foreign"]
-            res["trust"] = pub_inst["trust"]
-            res["dealer"] = pub_inst["dealer"]
-            res["dealerSelf"] = pub_inst["dealer"]
-            res["total"] = pub_inst["total"]
+            f_val = round(parse_float(pub_inst["foreign"]), 2)
+            t_val = round(parse_float(pub_inst["trust"]), 2)
+            d_val = round(parse_float(pub_inst["dealer"]), 2)
+            tot_val = round(parse_float(pub_inst.get("total", f_val + t_val + d_val)), 2)
+            res["foreign"] = f_val
+            res["foreignMain"] = f_val
+            res["trust"] = t_val
+            res["dealer"] = d_val
+            res["dealerSelf"] = d_val
+            res["total"] = tot_val
+            res["dataSource"] = f"Fallback_{pub_inst['source']}"
             res["_reconcileSource"] = f"Fallback_{pub_inst['source']}"
             print(f"[WARN] TWSE BFI82U unavailable for {ymd}; recovered via {res['_reconcileSource']}.")
         else:
+            res["dataSource"] = "Unavailable_SafeZero"
             res["_reconcileSource"] = "Unavailable_SafeZero"
             print(f"[WARN] All institutional sources unavailable for {ymd}; continuing safely with 0.0 values.")
 
@@ -1088,13 +1124,13 @@ def _resolve_active_front_contract(fut_rows, date_str, cid, idx_date, idx_contra
         prev_close = parse_int(same_month_prev[-1][idx_close])
         if prev_close > 0:
             expected_diff = c_val - prev_close
-            # 若報表漲跌缺失，或與同合約實際價差偏離超過 150 點（常見於結算換月基準錯位），改用同合約實際價差
+            # 僅在期交所漲跌欄位為 0 且同月價差非 0 時補齊；若官方已提供非零漲跌且兩者皆合理，優先尊重官方結算/漲跌口徑
             if d_val == 0 and expected_diff != 0:
                 d_val = expected_diff
                 p_val = round(d_val / prev_close * 100.0, 2)
-            elif abs(d_val - expected_diff) > 150:
+            elif abs(d_val - expected_diff) > 400 and prev_close > 0 and abs(expected_diff) < c_val * 0.12:
                 print(
-                    f"[WARN] {cid} ({front_month}) reported change {d_val:+d} diverges from same-month diff "
+                    f"[WARN] {cid} ({front_month}) reported change {d_val:+d} diverges sharply from same-month diff "
                     f"{expected_diff:+d} (prev={prev_close}, curr={c_val}); correcting to same-month diff."
                 )
                 d_val = expected_diff
@@ -1118,7 +1154,10 @@ def fetch_taifex_data(date_str):
     start_55d = (dt_curr - timedelta(days=55)).strftime("%Y/%m/%d")
 
     fut_res = {
+        "date": date_str,
+        "dayDate": date_str,
         "txContractMonth": "",
+        "txNightContractMonth": "",
         "txClose": 0,
         "txChange": 0,
         "txChangePct": 0.0,
@@ -1126,6 +1165,8 @@ def fetch_taifex_data(date_str):
         "txNightClose": 0,
         "txNightChange": 0,
         "txNightChangePct": 0.0,
+        "tmfContractMonth": "",
+        "tmfNightContractMonth": "",
         "tmfClose": 0,
         "tmfChange": 0,
         "tmfChangePct": 0.0,
@@ -1333,6 +1374,7 @@ def fetch_taifex_data(date_str):
                         np_val = round(nd / (nc - nd) * 100.0, 2)
                     if c_val <= 0 or abs(nc - c_val) / float(c_val) <= 0.15:
                         fut_res["txNightDate"] = latest_nd
+                        fut_res["txNightContractMonth"] = n_front[idx_month].strip()
                         fut_res["txNightClose"] = nc
                         fut_res["txNightChange"] = nd
                         fut_res["txNightChangePct"] = round(np_val, 2)
@@ -1342,9 +1384,10 @@ def fetch_taifex_data(date_str):
                 fut_res["mtxTotalOI"] = total_oi
             elif cid == "TMF":
                 fut_res["tmfTotalOI"] = total_oi
-                c_val, d_val, p_val, _ = _resolve_active_front_contract(
+                c_val, d_val, p_val, tmf_month = _resolve_active_front_contract(
                     fut_rows, date_str, cid, idx_date, idx_contract, idx_month, idx_close, idx_chg, idx_pct, idx_sess
                 )
+                fut_res["tmfContractMonth"] = tmf_month
                 fut_res["tmfClose"] = c_val
                 fut_res["tmfChange"] = d_val
                 fut_res["tmfChangePct"] = p_val
@@ -1366,6 +1409,7 @@ def fetch_taifex_data(date_str):
                         np_val = round(nd / (nc - nd) * 100.0, 2)
                     if c_val <= 0 or abs(nc - c_val) / float(c_val) <= 0.15:
                         fut_res["tmfNightDate"] = latest_nd
+                        fut_res["tmfNightContractMonth"] = n_front[idx_month].strip()
                         fut_res["tmfNightClose"] = nc
                         fut_res["tmfNightChange"] = nd
                         fut_res["tmfNightChangePct"] = round(np_val, 2)
@@ -1601,36 +1645,46 @@ def _discover_gemini_models(api_key):
     return ordered if ordered else ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest"]
 
 
+def _sanitize_ai_field(val, max_len=160):
+    """清理欄位文字並攔截模型提示詞/指令外洩；若含洩漏字眼則回傳空字串。"""
+    if not val:
+        return ""
+    txt = str(val).strip()
+    if _contains_prompt_leak(txt):
+        return ""
+    txt = re.sub(r"^[\-*•]+\s*", "", txt).strip()
+    return txt[:max_len]
+
+
 def _parse_gemini_response_text(raw_txt):
     """
-    彈性解析 Gemini 回傳文字：支援標準 JSON、Markdown 包裹 JSON 與純文字自動分段。
+    嚴格解析 Gemini 回傳文字：優先提取合法 JSON 物件並過濾提示詞外洩；
+    若 JSON 缺漏或含內部指令文字，回傳 None 以安全退回內建規則引擎。
     """
-    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_txt.strip())
+    if not raw_txt or _contains_prompt_leak(raw_txt):
+        return None
+
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_txt.strip(), flags=re.I)
     m = re.search(r"\{[\s\S]*\}", cleaned)
-    if m:
-        try:
-            obj = json.loads(m.group(0))
-            if isinstance(obj, dict):
-                h = str(obj.get("headline") or obj.get("title") or obj.get("summary") or "").strip()
-                s = str(obj.get("sectorFocus") or obj.get("sectors") or obj.get("focus") or "").strip()
-                a = str(obj.get("actionPlan") or obj.get("advice") or obj.get("plan") or "").strip()
-                if h and a:
-                    return {"headline": h, "sectorFocus": s, "actionPlan": a}
-                if a or h:
-                    txt = a or h
-                    return {"headline": txt[:42], "sectorFocus": s, "actionPlan": txt}
-        except Exception:
-            pass
+    if not m:
+        return None
 
-    plain = re.sub(r'[\{\}\[\]"`]', "", cleaned).strip()
-    if len(plain) >= 15:
-        sentences = [seg.strip() for seg in re.split(r"[。\n]+", plain) if seg.strip()]
-        headline = sentences[0][:42] if sentences else plain[:42]
-        sector_focus = sentences[1][:75] if len(sentences) >= 3 else ""
-        action_plan = "。".join(sentences[1:] if len(sentences) >= 2 else sentences)[:140] + "。"
-        return {"headline": headline, "sectorFocus": sector_focus, "actionPlan": action_plan}
+    try:
+        obj = json.loads(m.group(0))
+    except Exception:
+        return None
 
-    return None
+    if not isinstance(obj, dict):
+        return None
+
+    h = _sanitize_ai_field(obj.get("headline") or obj.get("title") or obj.get("summary") or "", 55)
+    s = _sanitize_ai_field(obj.get("sectorFocus") or obj.get("sectors") or obj.get("focus") or "", 100)
+    a = _sanitize_ai_field(obj.get("actionPlan") or obj.get("advice") or obj.get("plan") or "", 180)
+
+    if not h or not a:
+        return None
+
+    return {"headline": h, "sectorFocus": s, "actionPlan": a}
 
 
 def _generate_gemini_daily_notes(date_str, context_payload):
@@ -1667,8 +1721,17 @@ def _generate_gemini_daily_notes(date_str, context_payload):
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
         configs_to_try = []
         if "2.5" in model_name:
-            configs_to_try.append({"temperature": 0.65, "maxOutputTokens": 1200, "thinkingConfig": {"thinkingBudget": 0}})
-        configs_to_try.append({"temperature": 0.65, "maxOutputTokens": 2048})
+            configs_to_try.append({
+                "temperature": 0.55,
+                "maxOutputTokens": 1200,
+                "responseMimeType": "application/json",
+                "thinkingConfig": {"thinkingBudget": 0},
+            })
+        configs_to_try.append({
+            "temperature": 0.55,
+            "maxOutputTokens": 2048,
+            "responseMimeType": "application/json",
+        })
 
         for gen_cfg in configs_to_try:
             body = {
@@ -1762,18 +1825,19 @@ def build_tomorrow_brief(
 
     day_desc = f"加權{'收漲' if chg_pts >= 0 else '收跌'} {abs(chg_pts):.0f} 點（成交值 {turnover:,.0f} 億元）"
 
-    # 夜盤報價標註明確時段日期，避免 18:48 盤後更新時將「當日凌晨05:00收盤的前一夜盤」誤讀為「今日收盤後的夜盤」
-    use_tmf_night = bool(futures.get("tmfNightChange"))
-    night_chg = futures.get("tmfNightChange") if use_tmf_night else (futures.get("txNightChange") or 0)
-    night_pct_val = futures.get("tmfNightChangePct") if use_tmf_night else (futures.get("txNightChangePct") or 0.0)
-    night_date = (futures.get("tmfNightDate") if use_tmf_night else futures.get("txNightDate")) or ""
+    # 夜盤報價標註明確時段日期與商品別，避免混用微台(TMF)與台指期(TX)夜盤漲跌
+    has_tx_night = bool(futures.get("txNightChange"))
+    night_chg = futures.get("txNightChange") if has_tx_night else (futures.get("tmfNightChange") or 0)
+    night_pct_val = futures.get("txNightChangePct") if has_tx_night else (futures.get("tmfNightChangePct") or 0.0)
+    night_date = (futures.get("txNightDate") if has_tx_night else futures.get("tmfNightDate")) or ""
+    night_prod = "台指期夜盤" if has_tx_night else "微台夜盤"
 
     if night_chg != 0:
         night_mmdd = night_date[5:].replace("-", "/") if len(night_date) >= 10 else ""
         if night_date and night_date <= date_str:
-            night_label = f"{night_mmdd} 05:00收夜盤" if night_mmdd else "前一夜盤"
+            night_label = f"{night_mmdd} 05:00收{night_prod}" if night_mmdd else f"前{night_prod}"
         else:
-            night_label = f"{night_mmdd} 盤後夜盤" if night_mmdd else "夜盤"
+            night_label = f"{night_mmdd} 盤後{night_prod}" if night_mmdd else night_prod
         night_desc = f"{night_label}{'走揚' if night_chg > 0 else '拉回'} {night_chg:+d} 點（{night_pct_val:+.2f}%）"
     elif tsm and tsm.get("changePct", 0) != 0:
         night_desc = f"台積電 ADR {tsm.get('changePct', 0):+.2f}%"
@@ -1976,8 +2040,20 @@ def main():
 
     history = db.get("history", {})
 
+    block_dates = {
+        "taiex": parsed.get("taiex", {}).get("date") or date_str,
+        "tpex": tpex.get("date") or date_str,
+        "institutions": inst.get("date") or date_str,
+        "margin": margin.get("date") or date_str,
+        "futuresDay": futures.get("dayDate") or date_str,
+        "futuresNight": futures.get("txNightDate") or futures.get("tmfNightDate") or "",
+        "stocks": date_str,
+        "tomorrowBrief": date_str,
+    }
+
     day_payload = {
         "date": date_str,
+        "blockDates": block_dates,
         "score": score,
         "regime": regime,
         "aiSummary": ai_summary,
