@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-台股雷達 TWStockRadar — 官方盤後數據自動抓取與整合腳本 (修正期交所 SSL/CSV 雙軌備援 & 櫃買/投信明細)
+台股雷達 TWStockRadar — 官方盤後數據自動抓取與整合腳本 (方案 B 三層交叉驗證版)
 資料來源：
-1. 臺灣證券交易所 (TWSE OpenAPI / RWD JSON)
+1. 臺灣證券交易所 (TWSE OpenAPI / RWD JSON：含 BFI82U + BFIAUU 鉅額明細 + TWT44U/T86 逐檔校準)
 2. 證券櫃檯買賣中心 (TPEx OpenAPI / DailyTrade JSON)
 3. 臺灣期貨交易所 (TAIFEX OpenAPI + 官方 CSV 雙軌備援，含台指期/小台/微台三大法人未平倉、散戶多空比、選擇權 P/C Ratio)
-4. Yahoo Finance Public Chart API (加權分時走勢與國際股市/匯率)
+4. 公開全市場三大法人備援 (鉅亨網 cnyes / HiStock / 聚財網 Wearn)
+5. Yahoo Finance Public Chart API (加權分時走勢與國際股市/匯率)
 """
 
 import csv
@@ -125,10 +126,10 @@ SESSION.headers.update({
 })
 
 
-def get_json(url, params=None, retries=3, sleep_after=1.0):
+def get_json(url, params=None, headers=None, retries=3, sleep_after=1.0):
     for attempt in range(retries):
         try:
-            resp = SESSION.get(url, params=params, timeout=20, verify=False)
+            resp = SESSION.get(url, params=params, headers=headers, timeout=20, verify=False)
             if resp.status_code == 200:
                 data = resp.json()
                 if sleep_after > 0:
@@ -414,7 +415,6 @@ def _extract_name_and_diff_from_dict(row_dict):
             diff_val = parse_float(v)
     if not name or diff_val is None:
         vals = list(row_dict.values())
-        # 常見順序: [Date, Name, Buy, Sell, Diff] 或 [Name, Buy, Sell, Diff]
         if len(vals) >= 5 and str(vals[0]).strip().isdigit():
             name = name or str(vals[1]).strip()
             if diff_val is None:
@@ -444,7 +444,7 @@ def _extract_twse_fields_and_rows(json_obj):
 
 def _parse_twse_bfi_rows(json_obj):
     """
-    解析 TWSE BFI82U 報表列，回傳各身分買賣差額 (單位：元)。
+    解析 TWSE BFI82U / BFIAUU 報表列，回傳各身分買賣差額 (單位：元)。
     自動清除半形與全形空白。
     """
     out = {
@@ -499,13 +499,167 @@ def _parse_twse_bfi_rows(json_obj):
     return out
 
 
-def fetch_wearn_nonblock_trust(ymd):
-    """讀取非鉅額三大法人日表的投信金額；回傳單位為億元。"""
+def _fetch_twse_bfiauu_block(ymd):
+    """
+    【方案 B 第一層】抓取證交所鉅額交易三大法人買賣金額統計 (BFIAUU)。
+    相容新版 (date/selectType=S) 與舊版 (dayDate/type=day) 參數格式。
+    """
+    url = "https://www.twse.com.tw/rwd/zh/block/BFIAUU"
+    for params in (
+        {"response": "json", "date": ymd, "selectType": "S"},
+        {"response": "json", "dayDate": ymd, "type": "day"},
+    ):
+        data = get_json(url, params=params, retries=2, sleep_after=0.6)
+        parsed = _parse_twse_bfi_rows(data)
+        if parsed["ok"]:
+            print(
+                f"[INFO] TWSE BFIAUU block trades ({ymd}): "
+                f"foreignMain={parsed['foreignMain']/1e8:+.2f}, trust={parsed['trust']/1e8:+.2f}, "
+                f"dealerSelf={parsed['dealerSelf']/1e8:+.2f}, dealerHedge={parsed['dealerHedge']/1e8:+.2f} Yi"
+            )
+            return parsed
+    return _parse_twse_bfi_rows(None)
+
+
+def _fetch_t86_table(ymd):
+    """抓取證交所個股三大法人買賣超日報 (T86)，回傳 (fields, rows) 供後續共用避免重複請求。"""
+    url = "https://www.twse.com.tw/rwd/zh/fund/T86"
+    data = get_json(url, params={"response": "json", "date": ymd, "selectType": "ALL"}, sleep_after=0.8)
+    return _extract_twse_fields_and_rows(data)
+
+
+def _compute_twt44u_trust_delta_ntd(ymd, t86_fields, t86_rows, all_close_prices):
+    """
+    【方案 B 第二層】核心校準機制：
+    比對證交所 TWT44U（投信買賣超彙總表，含盤後定價與鉅額交易）與 T86（僅一般交易）的逐檔股數差額，
+    並乘上當日收盤價（含 00xx ETF），精準還原漏算的投信鉅額/盤後買賣金額（單位：元）。
+    """
+    if not all_close_prices:
+        return 0.0, False
+
+    t44_data = get_json(
+        "https://www.twse.com.tw/rwd/zh/fund/TWT44U",
+        params={"response": "json", "date": ymd},
+        retries=2,
+        sleep_after=0.8,
+    )
+    t44_fields, t44_rows = _extract_twse_fields_and_rows(t44_data)
+    if not t44_rows:
+        return 0.0, False
+
+    # 解析 T86 各檔投信買賣超股數
+    t86_trust_shares = {}
+    if t86_rows:
+        idx_t86_code = next((i for i, f in enumerate(t86_fields) if "證券代號" in str(f)), 0)
+        idx_t86_trust = next((i for i, f in enumerate(t86_fields) if "投信買賣超股數" in str(f)), 10)
+        for r in t86_rows:
+            if len(r) > max(idx_t86_code, idx_t86_trust):
+                code = str(r[idx_t86_code]).strip()
+                if code:
+                    t86_trust_shares[code] = parse_float(r[idx_t86_trust])
+
+    # 解析 TWT44U 各檔投信買賣超股數（相容第一欄為空白序號或直接為證券代號）
+    idx_t44_code = next((i for i, f in enumerate(t44_fields) if "證券代號" in str(f)), -1)
+    idx_t44_diff = next((i for i, f in enumerate(t44_fields) if "買賣超股數" in str(f)), -1)
+
+    t44_trust_shares = {}
+    for r in t44_rows:
+        if not r or len(r) < 5:
+            continue
+        if idx_t44_code >= 0 and idx_t44_code < len(r):
+            code = str(r[idx_t44_code]).strip()
+        else:
+            c0 = str(r[0]).strip()
+            c1 = str(r[1]).strip()
+            code = c0 if re.match(r"^[0-9A-Z]{4,6}$", c0) else c1
+        if not code or not re.match(r"^[0-9A-Z]{4,6}$", code):
+            continue
+
+        if idx_t44_diff >= 0 and idx_t44_diff < len(r):
+            diff_shares = parse_float(r[idx_t44_diff])
+        else:
+            diff_shares = parse_float(r[-1])
+        t44_trust_shares[code] = diff_shares
+
+    if not t44_trust_shares:
+        return 0.0, False
+
+    delta_ntd = 0.0
+    matched_codes = 0
+    for code in set(t44_trust_shares.keys()) | set(t86_trust_shares.keys()):
+        diff_shares = t44_trust_shares.get(code, 0.0) - t86_trust_shares.get(code, 0.0)
+        if abs(diff_shares) < 1.0:
+            continue
+        px = parse_float(all_close_prices.get(code, 0.0))
+        if px > 0:
+            delta_ntd += diff_shares * px
+            matched_codes += 1
+
+    print(
+        f"[INFO] TWT44U vs T86 trust share delta ({ymd}): "
+        f"{matched_codes} securities adjusted, delta={delta_ntd/1e8:+.2f} Yi"
+    )
+    return delta_ntd, True
+
+
+def _fetch_cnyes_institutions(ymd):
+    """【方案 B 第三層備援 A】鉅亨網全市場三大法人買賣超 (回傳單位：億元)"""
+    target_date = datetime.strptime(ymd, "%Y%m%d").strftime("%Y-%m-%d")
+    url = "https://marketinfo.api.cnyes.com/mi/api/v1/investors/buysell/TWS:0000:INDEX"
+    data = get_json(url, headers={"Referer": "https://www.cnyes.com/"}, retries=2, sleep_after=0.4)
+    if not isinstance(data, dict):
+        return None
+    items = data.get("data")
+    if isinstance(items, dict):
+        items = items.get("items") or items.get("data") or []
+    if not isinstance(items, list):
+        return None
+
+    for row in items:
+        if not isinstance(row, dict):
+            continue
+        raw_d = row.get("date") or row.get("tradeDate") or row.get("d")
+        row_date = ""
+        if isinstance(raw_d, (int, float)) and raw_d > 1e8:
+            row_date = datetime.fromtimestamp(float(raw_d), tz=TST).strftime("%Y-%m-%d")
+        elif isinstance(raw_d, str):
+            digits = re.sub(r"\D", "", raw_d)
+            if len(digits) >= 8:
+                row_date = f"{digits[:4]}-{digits[4:6]}-{digits[6:8]}"
+        if row_date != target_date:
+            continue
+
+        f_raw = parse_float(row.get("foreignNet") or row.get("foreign") or row.get("qfiiNet"))
+        t_raw = parse_float(row.get("trustNet") or row.get("trust") or row.get("itcNet"))
+        d_raw = parse_float(row.get("dealerNet") or row.get("dealer"))
+        tot_raw = parse_float(row.get("totalNet") or row.get("total"))
+
+        # 鉅亨網有時以「元」或「千元」回傳，依量級自動正規化為「億元」
+        sample = max(abs(f_raw), abs(t_raw), abs(d_raw), abs(tot_raw))
+        if sample > 1e7:
+            scale = 1e8
+        elif sample > 1e4:
+            scale = 1e5
+        else:
+            scale = 1.0
+
+        f_yi = round(f_raw / scale, 2)
+        t_yi = round(t_raw / scale, 2)
+        d_yi = round(d_raw / scale, 2)
+        tot_yi = round(f_yi + t_yi + d_yi, 2)
+        if any(x != 0.0 for x in (f_yi, t_yi, d_yi)):
+            return {"foreign": f_yi, "trust": t_yi, "dealer": d_yi, "total": tot_yi, "source": "cnyes"}
+    return None
+
+
+def _fetch_histock_institutions(ymd):
+    """【方案 B 第三層備援 B】HiStock 嗨投資全市場三大法人買賣超 (回傳單位：億元)"""
     dt_obj = datetime.strptime(ymd, "%Y%m%d")
-    roc_date = f"{dt_obj.year - 1911}/{dt_obj.month:02d}/{dt_obj.day:02d}"
-    url = "https://stock.wearn.com/fundthree.asp"
+    date_slash = dt_obj.strftime("%Y/%m/%d")
+    date_md = dt_obj.strftime("%m/%d")
+    url = "https://histock.tw/stock/three.aspx"
     try:
-        resp = SESSION.get(url, headers={"Referer": "https://stock.wearn.com/"}, timeout=20, verify=False)
+        resp = SESSION.get(url, headers={"Referer": "https://histock.tw/"}, timeout=15, verify=False)
         if resp.status_code != 200 or not resp.text:
             return None
         for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", resp.text, flags=re.S | re.I):
@@ -513,18 +667,62 @@ def fetch_wearn_nonblock_trust(ymd):
                 re.sub(r"\s+", "", html.unescape(re.sub(r"<[^>]+>", "", cell)))
                 for cell in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", tr, flags=re.S | re.I)
             ]
-            if len(cells) >= 4 and cells[0] == roc_date:
-                return parse_float(cells[1])
+            if len(cells) >= 5 and (cells[0] == date_slash or cells[0] == date_md):
+                f_yi = round(parse_float(cells[1]), 2)
+                t_yi = round(parse_float(cells[2]), 2)
+                d_yi = round(parse_float(cells[3]), 2)
+                tot_yi = round(f_yi + t_yi + d_yi, 2)
+                if any(x != 0.0 for x in (f_yi, t_yi, d_yi)):
+                    return {"foreign": f_yi, "trust": t_yi, "dealer": d_yi, "total": tot_yi, "source": "HiStock"}
     except Exception as e:
-        print(f"[WARN] Wearn non-block trust lookup failed ({ymd}): {e}")
+        print(f"[WARN] HiStock institutions lookup failed ({ymd}): {e}")
     return None
 
 
-def fetch_twse_institutions(ymd):
+def fetch_wearn_institutions(ymd):
+    """【方案 B 第三層備援 C】讀取聚財網三大法人日表；回傳單位為億元。"""
+    dt_obj = datetime.strptime(ymd, "%Y%m%d")
+    roc_date = f"{dt_obj.year - 1911}/{dt_obj.month:02d}/{dt_obj.day:02d}"
+    url = "https://stock.wearn.com/fundthree.asp"
+    try:
+        resp = SESSION.get(url, headers={"Referer": "https://stock.wearn.com/"}, timeout=15, verify=False)
+        if resp.status_code != 200 or not resp.text:
+            return None
+        for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", resp.text, flags=re.S | re.I):
+            cells = [
+                re.sub(r"\s+", "", html.unescape(re.sub(r"<[^>]+>", "", cell)))
+                for cell in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", tr, flags=re.S | re.I)
+            ]
+            # 欄位順序: [民國日期, 投信, 自營商, 外資, 合計]
+            if len(cells) >= 5 and cells[0] == roc_date:
+                t_yi = round(parse_float(cells[1]), 2)
+                d_yi = round(parse_float(cells[2]), 2)
+                f_yi = round(parse_float(cells[3]), 2)
+                tot_yi = round(f_yi + t_yi + d_yi, 2)
+                return {"foreign": f_yi, "trust": t_yi, "dealer": d_yi, "total": tot_yi, "source": "Wearn"}
+    except Exception as e:
+        print(f"[WARN] Wearn institutions lookup failed ({ymd}): {e}")
+    return None
+
+
+def _fetch_public_full_market_institutions(ymd):
+    """依序查詢鉅亨網 -> HiStock -> Wearn，取得全市場三大法人彙總（絕不拋出例外中斷腳本）。"""
+    for fetcher in (_fetch_cnyes_institutions, _fetch_histock_institutions, fetch_wearn_institutions):
+        try:
+            res = fetcher(ymd)
+            if res:
+                return res
+        except Exception as e:
+            print(f"[WARN] Public institution fallback {fetcher.__name__} failed: {e}")
+    return None
+
+
+def fetch_twse_institutions(ymd, all_close_prices=None):
     """
-    抓取集中市場三大法人買賣金額統計，顯示非鉅額交易口徑。
-    TWSE 的 BFI82U 報表本身不含鉅額交易；投信欄採用非鉅額日彙總來源，
-    以符合官方報表顯示到 0.01 億元的數字。各欄顯示值的合計也用來產生總計。
+    【方案 B 三層交叉驗證架構】抓取集中市場全市場三大法人買賣金額統計（對齊券商看盤軟體與證交所全市場口徑）：
+    1. 第一層：證交所 BFI82U（一般交易） + BFIAUU（鉅額交易明細加總）。
+    2. 第二層：若 BFIAUU 投信未命中或為 0，比對官方 TWT44U（含盤後與鉅額）與 T86（不含鉅額）逐檔股數差額 × 收盤價，精準補計 ETF 與個股盤後/鉅額部位。
+    3. 第三層：整合鉅亨網、HiStock 與聚財網公開全市場彙總數據進行交叉驗證與降級備援，絕不因單一來源異常拋出 RuntimeError 中斷程式。
     """
     res = {
         "foreign": 0.0,
@@ -535,53 +733,90 @@ def fetch_twse_institutions(ymd):
         "dealerSelf": 0.0,
         "dealerHedge": 0.0,
         "total": 0.0,
-        "_rawForeignNtd": 0.0,
-        "_rawTrustNtd": 0.0,
-        "_rawDealerNtd": 0.0,
-        "_fullMarketMatched": True,
-        "_reconcileSource": "TWSE_BFI82U_plus_Wearn_nonblock_trust",
+        "_t86Fields": [],
+        "_t86Rows": [],
+        "_reconcileSource": "init",
     }
 
+    # 第一層 A：BFI82U 一般交易
     reg_data = get_json(
         "https://www.twse.com.tw/rwd/zh/fund/BFI82U",
         params={"response": "json", "dayDate": ymd, "type": "day"},
-        sleep_after=1.0,
+        sleep_after=0.8,
     )
     reg = _parse_twse_bfi_rows(reg_data)
-    if not reg["ok"]:
-        return res
 
-    total_f_main = reg["foreignMain"]
-    total_f_dlr = reg["foreignDealer"]
-    total_trust = reg["trust"]
-    total_d_self = reg["dealerSelf"]
-    total_d_hedge = reg["dealerHedge"]
-    nonblock_trust_yi = fetch_wearn_nonblock_trust(ymd)
-    if nonblock_trust_yi is not None:
-        total_trust = nonblock_trust_yi * 1e8
-        res["_reconcileSource"] = "TWSE_BFI82U+Wearn_nonblock_trust"
+    # 預先抓取 T86 供第二層差額比對與個股明細共用
+    t86_fields, t86_rows = _fetch_t86_table(ymd)
+    res["_t86Fields"] = t86_fields
+    res["_t86Rows"] = t86_rows
+
+    if reg["ok"]:
+        total_f_main = reg["foreignMain"]
+        total_f_dlr = reg["foreignDealer"]
+        total_trust = reg["trust"]
+        total_d_self = reg["dealerSelf"]
+        total_d_hedge = reg["dealerHedge"]
+        source_tags = ["TWSE_BFI82U"]
+
+        # 第一層 B：BFIAUU 鉅額交易明細加總
+        block = _fetch_twse_bfiauu_block(ymd)
+        has_block_trust = False
+        if block["ok"]:
+            total_f_main += block["foreignMain"]
+            total_f_dlr += block["foreignDealer"]
+            total_trust += block["trust"]
+            total_d_self += block["dealerSelf"]
+            total_d_hedge += block["dealerHedge"]
+            has_block_trust = abs(block["trust"]) >= 1e5
+            source_tags.append("BFIAUU")
+
+        # 第二層：若 BFIAUU 投信未命中，啟用 TWT44U vs T86 逐檔股數差額 × 收盤價精準補計
+        has_twt44u_adj = False
+        if not has_block_trust:
+            delta_trust_ntd, twt44u_ok = _compute_twt44u_trust_delta_ntd(
+                ymd, t86_fields, t86_rows, all_close_prices
+            )
+            if twt44u_ok and abs(delta_trust_ntd) >= 1e5:
+                total_trust += delta_trust_ntd
+                has_twt44u_adj = True
+                source_tags.append("TWT44U_T86_delta")
+
+        # 第三層：公開全市場彙總交叉驗證（僅在尚未取得鉅額/TWT44U 調整且第三方全市場口徑明顯包含鉅額時校準）
+        pub_inst = _fetch_public_full_market_institutions(ymd)
+        if pub_inst and not has_block_trust and not has_twt44u_adj:
+            bfi_trust_yi = round(total_trust / 1e8, 2)
+            if pub_inst["source"] in ("cnyes", "HiStock") and abs(pub_inst["trust"] - bfi_trust_yi) >= 0.5:
+                total_trust = pub_inst["trust"] * 1e8
+                source_tags.append(f"{pub_inst['source']}_reconciled")
+
+        total_foreign = total_f_main + total_f_dlr
+        total_dealer = total_d_self + total_d_hedge
+
+        res["foreignMain"] = round(total_f_main / 1e8, 2)
+        res["foreignDealer"] = round(total_f_dlr / 1e8, 2)
+        res["foreign"] = round(total_foreign / 1e8, 2)
+        res["trust"] = round(total_trust / 1e8, 2)
+        res["dealerSelf"] = round(total_d_self / 1e8, 2)
+        res["dealerHedge"] = round(total_d_hedge / 1e8, 2)
+        res["dealer"] = round(total_dealer / 1e8, 2)
+        res["total"] = round(res["foreign"] + res["trust"] + res["dealer"], 2)
+        res["_reconcileSource"] = "+".join(source_tags)
     else:
-        raise RuntimeError(f"Non-block trust value unavailable for {ymd}; refusing to publish the BFI82U value with block trades")
-
-    total_foreign = total_f_main + total_f_dlr
-    total_dealer = total_d_self + total_d_hedge
-    # TWSE's BFI82U HTML displays amounts in 億元 by truncating at 2 decimals.
-    # Match that display (not Python's round, which changes -30.65 to -30.66).
-    to_yi_display = lambda amount: int(amount / 1_000_000) / 100
-
-    res["_rawForeignNtd"] = total_foreign
-    res["_rawTrustNtd"] = total_trust
-    res["_rawDealerNtd"] = total_dealer
-    res["foreignMain"] = to_yi_display(total_f_main)
-    res["foreignDealer"] = to_yi_display(total_f_dlr)
-    res["foreign"] = round(total_foreign / 1e8, 2)
-    res["trust"] = to_yi_display(total_trust)
-    res["dealerSelf"] = to_yi_display(total_d_self)
-    res["dealerHedge"] = to_yi_display(total_d_hedge)
-    res["dealer"] = round(total_dealer / 1e8, 2)
-    # Total must add up to the three figures actually shown on the page.
-    # Summing hidden subcategories before rounding can create a 0.01 億 mismatch.
-    res["total"] = round(res["foreign"] + res["trust"] + res["dealer"], 2)
+        # BFI82U 異常時，安全降級至第三層公開全市場備援，絕不中斷腳本
+        pub_inst = _fetch_public_full_market_institutions(ymd)
+        if pub_inst:
+            res["foreign"] = pub_inst["foreign"]
+            res["foreignMain"] = pub_inst["foreign"]
+            res["trust"] = pub_inst["trust"]
+            res["dealer"] = pub_inst["dealer"]
+            res["dealerSelf"] = pub_inst["dealer"]
+            res["total"] = round(res["foreign"] + res["trust"] + res["dealer"], 2)
+            res["_reconcileSource"] = f"Fallback_{pub_inst['source']}"
+            print(f"[WARN] TWSE BFI82U unavailable for {ymd}; recovered via {res['_reconcileSource']}.")
+        else:
+            res["_reconcileSource"] = "Unavailable_SafeZero"
+            print(f"[WARN] All institutional sources unavailable for {ymd}; continuing safely with 0.0 values.")
 
     print(
         f"[INFO] TWSE Institutions (Yi): "
@@ -594,12 +829,15 @@ def fetch_twse_institutions(ymd):
 
 def fetch_twse_stock_institutions(ymd, stocks, all_close_prices=None, inst_summary=None):
     """
-    抓取個股三大法人買賣超日報 (T86) 並寫入 stocks 字典。
-    市場總金額由 BFI82U 提供；個股數據維持 T86 股數口徑，避免把不同報表口徑自行拼接。
+    抓取個股三大法人買賣超日報 (T86) 並寫入 stocks 字典（優先複用 inst_summary 已抓取的快取列）。
     """
-    url = "https://www.twse.com.tw/rwd/zh/fund/T86"
-    data = get_json(url, params={"response": "json", "date": ymd, "selectType": "ALL"}, sleep_after=1.0)
-    fields, rows = _extract_twse_fields_and_rows(data)
+    fields, rows = [], []
+    if isinstance(inst_summary, dict) and inst_summary.get("_t86Rows"):
+        fields = inst_summary.get("_t86Fields", [])
+        rows = inst_summary.get("_t86Rows", [])
+    else:
+        fields, rows = _fetch_t86_table(ymd)
+
     if rows:
         idx_foreign = next((i for i, f in enumerate(fields) if "外陸資買賣超股數" in str(f)), 4)
         idx_foreign_dealer = next((i for i, f in enumerate(fields) if "外資自營商買賣超股數" in str(f)), 7)
@@ -627,14 +865,14 @@ def fetch_twse_stock_institutions(ymd, stocks, all_close_prices=None, inst_summa
                 stocks[code]["dealerNet"] = d_lots
                 stocks[code]["totalInstNet"] = tot_lots
 
-    if inst_summary is not None:
+    if isinstance(inst_summary, dict):
         print(
             f"[SUMMARY] TWSE Institutions ({ymd}): "
             f"foreign={inst_summary['foreign']}, trust={inst_summary['trust']}, "
             f"dealer={inst_summary['dealer']}, total={inst_summary['total']} "
             f"[source={inst_summary.get('_reconcileSource')}]"
         )
-        for tmp_k in ("_rawForeignNtd", "_rawTrustNtd", "_rawDealerNtd", "_fullMarketMatched", "_reconcileSource"):
+        for tmp_k in ("_t86Fields", "_t86Rows", "_reconcileSource"):
             inst_summary.pop(tmp_k, None)
 
 
@@ -673,15 +911,18 @@ def fetch_twse_margin(ymd):
     return res
 
 
-def fetch_latest_available_twse_margin(ymd, macro_series):
-    """Use the newest published TWSE margin report; it may lag the stock close."""
+def fetch_latest_available_twse_margin(ymd, macro_series, history=None):
+    """
+    取得最新已公布的集中市場融資融券報告；若當日尚未公布或 API 暫時異常，
+    往回尋找最近交易日報告或保留既有歷史融資與融券張數（絕不將 shortBalanceLots 覆寫為 0）。
+    """
     current = fetch_twse_margin(ymd)
     if current.get("available"):
         return current
 
     target_dt = datetime.strptime(ymd, "%Y%m%d")
-    # The current day's report is often published later in the evening. Try
-    # preceding calendar days and keep the actual report date with the values.
+    target_date_str = target_dt.strftime("%Y-%m-%d")
+
     for days_back in range(1, 8):
         prior_dt = target_dt - timedelta(days=days_back)
         if prior_dt.weekday() >= 5:
@@ -691,11 +932,26 @@ def fetch_latest_available_twse_margin(ymd, macro_series):
             print(f"[INFO] TWSE margin for {ymd} not published; using latest report {prior['date']}")
             return prior
 
-    # If the exchange endpoint is temporarily unavailable, preserve the most
-    # recent known balance rather than publishing a false zero.
+    # 備援 1：從 history 尋找最近一筆完整包含融資與融券的紀錄
+    if isinstance(history, dict):
+        for hist_date in sorted(history.keys(), reverse=True):
+            if hist_date > target_date_str:
+                continue
+            hist_margin = (history.get(hist_date) or {}).get("margin") or {}
+            if parse_float(hist_margin.get("marginBalanceYi")) > 0:
+                return {
+                    "date": hist_margin.get("date") or hist_date,
+                    "available": True,
+                    "marginBalanceYi": parse_float(hist_margin.get("marginBalanceYi")),
+                    "marginChangeYi": parse_float(hist_margin.get("marginChangeYi")),
+                    "shortBalanceLots": parse_int(hist_margin.get("shortBalanceLots")),
+                    "shortChangeLots": parse_int(hist_margin.get("shortChangeLots")),
+                }
+
+    # 備援 2：從 macro_series 讀取最近一筆已知紀錄（同步保留 shortBalanceLots / shortChangeLots）
     previous = next(
         (item for item in reversed(macro_series or [])
-         if item.get("date", "") <= target_dt.strftime("%Y-%m-%d")
+         if item.get("date", "") <= target_date_str
          and parse_float(item.get("marginBalanceYi")) > 0),
         None,
     )
@@ -705,8 +961,8 @@ def fetch_latest_available_twse_margin(ymd, macro_series):
             "available": True,
             "marginBalanceYi": parse_float(previous.get("marginBalanceYi")),
             "marginChangeYi": parse_float(previous.get("marginChangeYi")),
-            "shortBalanceLots": 0,
-            "shortChangeLots": 0,
+            "shortBalanceLots": parse_int(previous.get("shortBalanceLots")),
+            "shortChangeLots": parse_int(previous.get("shortChangeLots")),
         }
     return current
 
@@ -715,7 +971,6 @@ def fetch_tpex_data(date_str):
     """抓取櫃買指數與上櫃三大法人買賣超 (TPEx OpenAPI v1/tpex_3insti_summary)"""
     trade_dt = datetime.strptime(date_str, "%Y-%m-%d")
     tpex_roc_date = f"{trade_dt.year - 1911:03d}{trade_dt.month:02d}{trade_dt.day:02d}"
-    twse_date = trade_dt.strftime("%Y%m%d")
     tpex_res = {
         "date": "",
         "valid": False,
@@ -764,7 +1019,6 @@ def fetch_tpex_data(date_str):
             if row_date and row_date <= expected_date:
                 dated_rows.append((row_date, item))
         if dated_rows:
-            # Never silently use a future row or an unrelated stale tail row.
             row_date, latest = max(dated_rows, key=lambda pair: pair[0])
             close_v = parse_float(value_for(latest, (
                 "Close", "ClosingIndex", "CloseIndex", "IndexValue", "Index", "收市指數", "收盤指數"
@@ -803,8 +1057,6 @@ def fetch_tpex_data(date_str):
                     "changePct": round(pct_v, 2),
                 })
 
-    # The OpenAPI can temporarily return an empty/changed payload. Fall back
-    # to TPEx's own daily index summary instead of leaving a misleading 0.00.
     if not tpex_res["valid"]:
         summary = get_json(
             "https://www.tpex.org.tw/www/zh-tw/afterTrading/indexSummary",
@@ -938,7 +1190,6 @@ def fetch_taifex_data(date_str):
                 r_date = r_date_raw
             prod = r[1]
             identity = r[2]
-            # r[7] 為當日多空交易口數淨額 (TradingNetVolume)，r[13] 為多空未平倉口數淨額 (OpenInterestNetVolume)
             trade_net = parse_int(r[7])
             net_oi = parse_int(r[13])
 
@@ -976,7 +1227,6 @@ def fetch_taifex_data(date_str):
                     elif "自營商" in identity:
                         fut_res["dealerTmfOI"] = net_oi
 
-        # 以「當日淨未平倉 - 前一交易日淨未平倉」精準計算未平倉單日增減（避免誤用盤中交易口數淨額）
         prev_tx_dates = sorted(d for d in foreign_tx_oi_by_date if d < date_str)
         if prev_tx_dates:
             prev_d = prev_tx_dates[-1]
@@ -1082,7 +1332,6 @@ def fetch_taifex_data(date_str):
                     fut_res["txChange"] = d_val
                     fut_res["txChangePct"] = round(p_val, 2)
                 if night_rows:
-                    # 取最新一筆夜盤近月合約
                     latest_nd = max(norm_d(r[idx_date]) for r in night_rows)
                     n_front = [r for r in night_rows if norm_d(r[idx_date]) == latest_nd][0]
                     nc = parse_int(n_front[idx_close])
@@ -1236,28 +1485,26 @@ def fetch_yahoo_market_data():
 
 def ensure_30d_macro_series(db, date_str, margin, futures, foreign_tx_oi_by_date):
     """
-    維護最近 35 個交易日的融資餘額與外資台指期未平倉紀錄，
-    若不足 31 個交易日則自動向證交所回補歷史 MI_MARGN，以精準計算「近30個交易日融資增減」
+    維護最近 35 個交易日的融資融券餘額與外資台指期未平倉紀錄，
+    若不足 31 個交易日則自動向證交所回補歷史 MI_MARGN，並同步保存融券張數供備援使用。
     """
     series_map = {item["date"]: item for item in db.get("macroSeries", []) if item.get("date")}
     margin_date = margin.get("date") or date_str
-    # Credit data may be published after the closing index/futures reports.
-    # Store it on its true report date; keep today's futures OI independently.
     if margin.get("available") and margin.get("marginBalanceYi", 0) > 0:
         margin_row = series_map.setdefault(margin_date, {"date": margin_date})
         margin_row.update({
             "marginBalanceYi": margin["marginBalanceYi"],
             "marginChangeYi": margin["marginChangeYi"],
+            "shortBalanceLots": parse_int(margin.get("shortBalanceLots", margin_row.get("shortBalanceLots", 0))),
+            "shortChangeLots": parse_int(margin.get("shortChangeLots", margin_row.get("shortChangeLots", 0))),
         })
     today_row = series_map.setdefault(date_str, {"date": date_str})
     today_row["foreignTxOI"] = futures["foreignTxOI"]
 
-    # 將從 TAIFEX 區間拿到的歷史外資期貨未平倉同步寫入
     for d_key, oi_val in foreign_tx_oi_by_date.items():
         if d_key in series_map:
             series_map[d_key]["foreignTxOI"] = oi_val
 
-    # 若有效融資資料不足 31 個交易日，往回回補 TWSE MI_MARGN
     valid_margin_dates = {
         d for d, row in series_map.items() if parse_float(row.get("marginBalanceYi")) > 0
     }
@@ -1279,6 +1526,8 @@ def ensure_30d_macro_series(db, date_str, margin, futures, foreign_tx_oi_by_date
                     "date": d_str,
                     "marginBalanceYi": m_hist["marginBalanceYi"],
                     "marginChangeYi": m_hist["marginChangeYi"],
+                    "shortBalanceLots": parse_int(m_hist.get("shortBalanceLots")),
+                    "shortChangeLots": parse_int(m_hist.get("shortChangeLots")),
                     "foreignTxOI": foreign_tx_oi_by_date.get(d_str, 0),
                 }
                 valid_margin_dates.add(d_str)
@@ -1403,7 +1652,6 @@ def _generate_gemini_daily_notes(date_str, context_payload):
 
     for model_name in models_to_try[:5]:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
-        # 對 2.5 模型優先關閉 thinkingBudget 以避免思考逾時，若該模型不支援該參數則自動不帶參數重試
         configs_to_try = []
         if "2.5" in model_name:
             configs_to_try.append({"temperature": 0.65, "maxOutputTokens": 1200, "thinkingConfig": {"thinkingBudget": 0}})
@@ -1421,7 +1669,6 @@ def _generate_gemini_daily_notes(date_str, context_payload):
                     candidates = resp_json.get("candidates") or []
                     if candidates:
                         parts = candidates[0].get("content", {}).get("parts", [])
-                        # 過濾內部思考過程 (thought=True)，只擷取正式回覆文字
                         text_parts = [str(p.get("text", "")) for p in parts if not p.get("thought")]
                         if not text_parts:
                             text_parts = [str(p.get("text", "")) for p in parts]
@@ -1437,7 +1684,6 @@ def _generate_gemini_daily_notes(date_str, context_payload):
                 else:
                     err_snippet = resp.text[:250].replace("\n", " ")
                     print(f"[WARN] Gemini API ({model_name}) returned HTTP {resp.status_code}: {err_snippet}")
-                    # 若非參數錯誤 (例如 429/404)，無需重試同一模型的另一組 config
                     if resp.status_code != 400:
                         break
             except Exception as e:
@@ -1666,9 +1912,9 @@ def main():
     industry_map = fetch_company_industry_map()
     parsed = parse_twse_mi_index(mi_data, industry_map)
     enrich_etf_close_prices(ymd, parsed["allClosePrices"])
-    inst = fetch_twse_institutions(ymd)
+    inst = fetch_twse_institutions(ymd, all_close_prices=parsed.get("allClosePrices"))
     fetch_twse_stock_institutions(ymd, parsed["stocks"], parsed.get("allClosePrices"), inst)
-    margin = fetch_latest_available_twse_margin(ymd, db.get("macroSeries", []))
+    margin = fetch_latest_available_twse_margin(ymd, db.get("macroSeries", []), db.get("history", {}))
     tpex = fetch_tpex_data(date_str)
     futures, foreign_tx_oi_by_date = fetch_taifex_data(date_str)
     intraday, global_markets = fetch_yahoo_market_data()
@@ -1745,4 +1991,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
