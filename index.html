@@ -952,7 +952,8 @@
       document.getElementById('taiexDiff').className = 'text-sm font-semibold tabular-nums ' + colorClass(tx.change);
       document.getElementById('taiexTurnover').textContent = `${tx.turnoverYi.toLocaleString('en-US', { minimumFractionDigits: 1 })} 億元`;
 
-      renderIntradayChart(currentDay.intraday || [], tx.change >= 0);
+      const prevClose = Math.round((tx.close - tx.change) * 100) / 100;
+      renderIntradayChart(currentDay.intraday || [], tx.change >= 0, prevClose);
 
       const fut = currentDay.futures;
       const tpex = currentDay.tpex;
@@ -1119,7 +1120,7 @@
       bar.style.width = w + '%';
     }
 
-    function renderIntradayChart(points, isUp) {
+    function renderIntradayChart(points, isUp, prevClose) {
       const svg = document.getElementById('taiexSvg');
       const highEl = document.getElementById('taiexRangeHigh');
       const lowEl = document.getElementById('taiexRangeLow');
@@ -1130,11 +1131,14 @@
         return;
       }
       const prices = points.map(p => p.price);
-      const minP = Math.min(...prices);
-      const maxP = Math.max(...prices);
-      if (highEl) highEl.textContent = `高 ${maxP.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-      if (lowEl) lowEl.textContent = `低 ${minP.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      const rawMinP = Math.min(...prices);
+      const rawMaxP = Math.max(...prices);
+      if (highEl) highEl.textContent = `高 ${rawMaxP.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      if (lowEl) lowEl.textContent = `低 ${rawMinP.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
+      const hasPrev = Number.isFinite(prevClose) && prevClose > 0;
+      const minP = hasPrev ? Math.min(rawMinP, prevClose) : rawMinP;
+      const maxP = hasPrev ? Math.max(rawMaxP, prevClose) : rawMaxP;
       const span = (maxP - minP) || 1;
       const strokeColor = isUp ? '#EF4444' : '#10B981';
 
@@ -1146,13 +1150,30 @@
         return;
       }
 
+      const toY = (val) => 126 - ((val - minP) / span) * 102;
+
+      let prevCloseSvg = '';
+      if (hasPrev) {
+        const yPrev = toY(prevClose);
+        const yPrevStr = yPrev.toFixed(1);
+        const labelText = `昨收 ${prevClose.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+        const badgeW = 94;
+        const badgeX = 590 - badgeW;
+        const badgeY = Math.max(4, yPrev - 16);
+        prevCloseSvg = `
+          <line x1="10" y1="${yPrevStr}" x2="590" y2="${yPrevStr}" stroke="#94A3B8" stroke-width="1" stroke-dasharray="4 4" opacity="0.55" />
+          <rect x="${badgeX}" y="${badgeY.toFixed(1)}" width="${badgeW}" height="14" rx="3" fill="#1E293B" stroke="#475569" stroke-width="0.6" opacity="0.92" />
+          <text x="${(badgeX + badgeW / 2).toFixed(1)}" y="${(badgeY + 10.5).toFixed(1)}" text-anchor="middle" fill="#CBD5E1" font-size="9.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${labelText}</text>
+        `;
+      }
+
       const coords = points.map((p, idx) => {
         const x = (idx / (points.length - 1)) * 580 + 10;
-        const y = 132 - ((p.price - minP) / span) * 108;
+        const y = toY(p.price);
         return `${x.toFixed(1)},${y.toFixed(1)}`;
       });
 
-      const areaCoords = `10,145 ${coords.join(' ')} 590,145`;
+      const areaCoords = `10,142 ${coords.join(' ')} 590,142`;
       svg.innerHTML = `
         <defs>
           <linearGradient id="taiexGrad" x1="0" y1="0" x2="0" y2="1">
@@ -1161,6 +1182,7 @@
           </linearGradient>
         </defs>
         <polygon points="${areaCoords}" fill="url(#taiexGrad)" />
+        ${prevCloseSvg}
         <polyline fill="none" stroke="${strokeColor}" stroke-width="2.2" points="${coords.join(' ')}" />
       `;
     }
