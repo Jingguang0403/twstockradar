@@ -963,7 +963,7 @@
           : 'TAIFEX 一般交易時段收盤';
         if (fut.txNightClose > 0) {
           const nd = fut.txNightDate ? ` ${fut.txNightDate.slice(5).replace('-', '/')}` : '';
-          subText += ` ｜ 夜盤${nd} ${fut.txNightClose.toLocaleString('en-US')} (${fmtIntSign(fut.txNightChange)})`;
+          subText += ` ｜ ${nd} 05:00收夜盤 ${fut.txNightClose.toLocaleString('en-US')} (${fmtIntSign(fut.txNightChange)})`;
         }
         txSubEl.textContent = subText;
       }

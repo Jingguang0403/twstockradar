@@ -1279,6 +1279,7 @@ def fetch_taifex_data(date_str):
             idx_close = next((i for i, h in enumerate(headers) if "收盤價" in h), 6)
             idx_chg = next((i for i, h in enumerate(headers) if "漲跌價" in h), 7)
             idx_pct = next((i for i, h in enumerate(headers) if "漲跌%" in h), 8)
+            idx_vol = next((i for i, h in enumerate(headers) if "成交量" in h and "價差" not in h), 9)
             idx_oi = next((i for i, h in enumerate(headers) if "未沖銷契約數" in h), 11)
             idx_sess = next((i for i, h in enumerate(headers) if "交易時段" in h), len(headers) - 1)
 
@@ -1301,6 +1302,7 @@ def fetch_taifex_data(date_str):
                 and (idx_sess < len(r) and r[idx_sess] == "盤後")
                 and "/" not in r[idx_month]
                 and parse_int(r[idx_close]) > 0
+                and (idx_vol >= len(r) or parse_int(r[idx_vol]) > 0)
             ]
 
             total_oi = sum(parse_int(r[idx_oi]) for r in regular_oi_rows)
@@ -1318,7 +1320,10 @@ def fetch_taifex_data(date_str):
                     latest_nd = max(norm_d(r[idx_date]) for r in night_rows)
                     n_candidates = sorted(
                         [r for r in night_rows if norm_d(r[idx_date]) == latest_nd],
-                        key=lambda r: r[idx_month].strip(),
+                        key=lambda r: (
+                            -(parse_int(r[idx_vol]) if idx_vol < len(r) else 0),
+                            r[idx_month].strip(),
+                        ),
                     )
                     n_front = n_candidates[0]
                     nc = parse_int(n_front[idx_close])
@@ -1326,10 +1331,13 @@ def fetch_taifex_data(date_str):
                     np_val = parse_float(n_front[idx_pct])
                     if np_val == 0.0 and (nc - nd) > 0:
                         np_val = round(nd / (nc - nd) * 100.0, 2)
-                    fut_res["txNightDate"] = latest_nd
-                    fut_res["txNightClose"] = nc
-                    fut_res["txNightChange"] = nd
-                    fut_res["txNightChangePct"] = round(np_val, 2)
+                    if c_val <= 0 or abs(nc - c_val) / float(c_val) <= 0.15:
+                        fut_res["txNightDate"] = latest_nd
+                        fut_res["txNightClose"] = nc
+                        fut_res["txNightChange"] = nd
+                        fut_res["txNightChangePct"] = round(np_val, 2)
+                    else:
+                        print(f"[WARN] Ignored outlier TX night close {nc} vs day close {c_val}")
             elif cid == "MTX":
                 fut_res["mtxTotalOI"] = total_oi
             elif cid == "TMF":
@@ -1345,7 +1353,10 @@ def fetch_taifex_data(date_str):
                     latest_nd = max(norm_d(r[idx_date]) for r in night_rows)
                     n_candidates = sorted(
                         [r for r in night_rows if norm_d(r[idx_date]) == latest_nd],
-                        key=lambda r: r[idx_month].strip(),
+                        key=lambda r: (
+                            -(parse_int(r[idx_vol]) if idx_vol < len(r) else 0),
+                            r[idx_month].strip(),
+                        ),
                     )
                     n_front = n_candidates[0]
                     nc = parse_int(n_front[idx_close])
@@ -1353,10 +1364,13 @@ def fetch_taifex_data(date_str):
                     np_val = parse_float(n_front[idx_pct])
                     if np_val == 0.0 and (nc - nd) > 0:
                         np_val = round(nd / (nc - nd) * 100.0, 2)
-                    fut_res["tmfNightDate"] = latest_nd
-                    fut_res["tmfNightClose"] = nc
-                    fut_res["tmfNightChange"] = nd
-                    fut_res["tmfNightChangePct"] = round(np_val, 2)
+                    if c_val <= 0 or abs(nc - c_val) / float(c_val) <= 0.15:
+                        fut_res["tmfNightDate"] = latest_nd
+                        fut_res["tmfNightClose"] = nc
+                        fut_res["tmfNightChange"] = nd
+                        fut_res["tmfNightChangePct"] = round(np_val, 2)
+                    else:
+                        print(f"[WARN] Ignored outlier TMF night close {nc} vs day close {c_val}")
 
     if fut_res["txClose"] == 0:
         daily_fut = get_json("https://openapi.taifex.com.tw/v1/DailyMarketReportFut", sleep_after=0.5)
@@ -1838,7 +1852,7 @@ def build_tomorrow_brief(
 
     breadth_weak = breadth["dec"] > breadth["adv"]
     if ai_notes:
-        tactical_hint = f"{day_desc}、{night_desc} — {ai_notes['headline']}"
+        tactical_hint = f"{day_desc}、{night_desc}；{ai_notes['headline']}"
         sector_focus = ai_notes.get("sectorFocus") or f"資金聚焦 {top_sec_str}；外資買超 {f_buy_names}、投信買超 {t_buy_names}"
         action_plan = ai_notes["actionPlan"]
     else:
