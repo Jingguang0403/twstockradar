@@ -936,6 +936,7 @@ def fetch_tpex_data(date_str):
         "trust": 0.0,
         "dealer": 0.0,
         "instTotal": 0.0,
+        "instAvailable": False,
     }
     idx_list = get_json("https://www.tpex.org.tw/openapi/v1/tpex_index", sleep_after=0.6)
     if isinstance(idx_list, list) and idx_list:
@@ -1063,11 +1064,13 @@ def fetch_tpex_data(date_str):
         inst_roc_date = target_roc_date
         if not any(isinstance(i, dict) and str(i.get("Date", "")).strip() == inst_roc_date for i in tpex_inst_list):
             inst_roc_date = tpex_roc_date
+        inst_matched = False
         for item in tpex_inst_list:
             if not isinstance(item, dict):
                 continue
             if str(item.get("Date", "")).strip() != inst_roc_date:
                 continue
+            inst_matched = True
             raw_name, raw_ntd = _extract_name_and_diff_from_dict(item)
             name = re.sub(r"\s+", "", raw_name)
             net_yi = round(raw_ntd / 1e8, 2)
@@ -1090,6 +1093,7 @@ def fetch_tpex_data(date_str):
 
         tpex_res["foreign"] = f_total if f_total is not None else round(f_main + f_dlr, 2)
         tpex_res["dealer"] = d_total if d_total is not None else round(d_self + d_hedge, 2)
+        tpex_res["instAvailable"] = inst_matched
 
     if tpex_res["instTotal"] == 0.0 and (
         tpex_res["foreign"] != 0.0 or tpex_res["trust"] != 0.0 or tpex_res["dealer"] != 0.0
@@ -1773,14 +1777,14 @@ def _discover_gemini_models(api_key):
 
     preferred_order = [
         "gemini-3-flash-preview",
+        "gemini-2.5-flash",
         "gemini-flash-latest",
+        "gemini-2.0-flash",
         "gemini-3.1-flash-lite-preview",
         "gemini-3.1-flash-lite",
-        "gemini-flash-lite-latest",
-        "gemini-2.0-flash",
-        "gemini-2.0-flash-lite",
-        "gemini-2.5-flash",
         "gemini-2.5-flash-lite",
+        "gemini-flash-lite-latest",
+        "gemini-2.0-flash-lite",
         "gemini-pro-latest",
     ]
     ordered = []
@@ -1866,6 +1870,7 @@ def _generate_gemini_daily_notes(date_str, context_payload):
         f"你是專業台股籌碼與衍生性商品分析師。請根據以下 {date_str} 的官方盤後數據，"
         "撰寫給投資人的「明日注意事項」，必須緊扣今日實際數字、類股與指標股，不可寫空泛套話。"
         "注意區分「小台散戶多空比(MTX)」與「微台散戶多空比(TMF)」，切勿張冠李戴；"
+        "三大法人買賣超方向請嚴格以 instSummary 為準（負數為賣超、正數為買超），切勿將賣超寫成買超；"
         "外資期貨淨口數變化請以 oiSummary 為準。"
         "請只輸出一個合法的 JSON 物件（不要加 markdown 標記），包含 3 個欄位："
         '{"headline": "1句話完整點出今日盤勢核心與明日主軸，以句號收尾，不可在連接詞或半句中斷", '
@@ -2079,11 +2084,19 @@ def build_tomorrow_brief(
     retail_tmf = futures.get("retailTmfRatio", 0.0)
     retail_sentiment_text = f"小台 {retail_mtx:+.1f}% / 微台 {retail_tmf:+.1f}%"
 
+    def _fmt_bs(label, val):
+        return f"{label}{'買超' if val >= 0 else '賣超'} {abs(val):.2f} 億"
+
+    inst_summary_text = (
+        f"{_fmt_bs('外資', inst['foreign'])}、{_fmt_bs('投信', inst['trust'])}、"
+        f"{_fmt_bs('自營商', inst['dealer'])}，{_fmt_bs('三大法人合計', inst['total'])}"
+    )
+
     ai_notes = _generate_gemini_daily_notes(
         date_str,
         {
             "taiex": taiex,
-            "institutions": inst,
+            "institutions": {**inst, "instSummary": inst_summary_text},
             "futures": {
                 "foreignTxOI": futures["foreignTxOI"],
                 "foreignTxDiff": oi_delta,
@@ -2230,6 +2243,7 @@ def main():
         ):
             for k in ("foreign", "trust", "dealer", "instTotal"):
                 tpex[k] = prev_tpex.get(k, 0.0)
+            tpex["instAvailable"] = True
             if tpex.get("turnoverYi", 0.0) == 0.0 and prev_tpex.get("turnoverYi", 0.0) > 0:
                 tpex["turnoverYi"] = prev_tpex["turnoverYi"]
             print(f"[INFO] Preserved previously synced TPEx institutional data for {date_str}.")

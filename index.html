@@ -1093,9 +1093,14 @@
       document.getElementById('instDealerSub').innerHTML =
         `自行 <span class="${colorClass(dSelf)}">${fmtSign(dSelf, 2)} 億</span> / 避險 <span class="${colorClass(dHedge)}">${fmtSign(dHedge, 2)} 億</span>`;
 
-      document.getElementById('tpexInstTotal').textContent = fmtSign(tpex.instTotal, 2) + ' 億元';
-      document.getElementById('tpexInstTotal').className = 'font-semibold ' + colorClass(tpex.instTotal);
-      document.getElementById('tpexInstDetail').textContent = `${fmtSign(tpex.foreign, 2)} 億 / ${fmtSign(tpex.trust, 2)} 億`;
+      const tpexInstValid = tpex.instAvailable ?? (
+        Number(tpex.instTotal) !== 0 || Number(tpex.foreign) !== 0 || Number(tpex.trust) !== 0 || Number(tpex.dealer) !== 0
+      );
+      document.getElementById('tpexInstTotal').textContent = tpexInstValid ? (fmtSign(tpex.instTotal, 2) + ' 億元') : '待櫃買公布';
+      document.getElementById('tpexInstTotal').className = 'font-semibold ' + (tpexInstValid ? colorClass(tpex.instTotal) : 'text-gray-400');
+      document.getElementById('tpexInstDetail').textContent = tpexInstValid
+        ? `${fmtSign(tpex.foreign, 2)} 億 / ${fmtSign(tpex.trust, 2)} 億`
+        : '-- / --';
 
       const mg = currentDay.margin;
       const marginValid = mg.available ?? (Number(mg.marginBalanceYi) > 0);
@@ -1155,19 +1160,24 @@
 
     function renderForeignAndTrustRanks() {
       if (!currentDay) return;
-      const allStocks = Object.values(currentDay.stocks || {}).filter(s => (s.volumeLots || 0) >= 800);
+      const stockVals = Object.values(currentDay.stocks || {});
+      const allStocks = stockVals.filter(s => (s.volumeLots || 0) >= 800);
+      const t86Pending = stockVals.length > 0 && stockVals.every(
+        s => (s.foreignNet || 0) === 0 && (s.trustNet || 0) === 0 && (s.dealerNet || 0) === 0
+      );
+      const emptyMsg = t86Pending ? '待證交所公布盤後個股明細（約 15:45–16:10）' : '當日無符合條件之個股';
 
       const fList = foreignMode === 'buy'
         ? ((currentDay.topForeignBuy?.length ? currentDay.topForeignBuy : allStocks.slice().sort((a, b) => b.foreignNet - a.foreignNet)).filter(s => (s.foreignNet || 0) > 0).slice(0, 8))
         : ((currentDay.topForeignSell?.length ? currentDay.topForeignSell : allStocks.slice().sort((a, b) => a.foreignNet - b.foreignNet)).filter(s => (s.foreignNet || 0) < 0).slice(0, 8));
       document.getElementById('foreignRankTitle').textContent = foreignMode === 'buy' ? '外資買超前八強' : '外資賣超前八強';
-      renderRankList('listForeignRank', fList, 'foreign');
+      renderRankList('listForeignRank', fList, 'foreign', emptyMsg);
 
       const tList = trustMode === 'buy'
         ? ((currentDay.topTrustBuy?.length ? currentDay.topTrustBuy : allStocks.slice().sort((a, b) => b.trustNet - a.trustNet)).filter(s => (s.trustNet || 0) > 0).slice(0, 8))
         : ((currentDay.topTrustSell?.length ? currentDay.topTrustSell : allStocks.slice().sort((a, b) => a.trustNet - b.trustNet)).filter(s => (s.trustNet || 0) < 0).slice(0, 8));
       document.getElementById('trustRankTitle').textContent = trustMode === 'buy' ? '投信買超前八強' : '投信賣超前八強';
-      renderRankList('listTrustRank', tList, 'trust');
+      renderRankList('listTrustRank', tList, 'trust', emptyMsg);
     }
 
     document.getElementById('btnForeignBuy').addEventListener('click', () => {
@@ -1360,11 +1370,11 @@
       renderSectors(currentDay.sectors || []);
     });
 
-    function renderRankList(containerId, items, mode) {
+    function renderRankList(containerId, items, mode, emptyText = '當日無符合條件之個股') {
       const el = document.getElementById(containerId);
       el.innerHTML = '';
       if (!items || !items.length) {
-        el.innerHTML = '<div class="text-xs text-gray-500 py-4 text-center">當日無符合條件之個股</div>';
+        el.innerHTML = `<div class="text-xs text-gray-500 py-4 text-center">${escapeHtml(emptyText)}</div>`;
         return;
       }
       items.forEach((st, idx) => {
