@@ -1526,18 +1526,27 @@ def fetch_taifex_data(date_str):
     return fut_res, foreign_tx_oi_by_date
 
 
+def _is_intraday_valid(pts, expected_close, is_current_day=False):
+    if not isinstance(pts, list) or not pts:
+        return False
+    if not is_current_day and len(pts) < 45:
+        return False
+    last_px = parse_float(pts[-1].get("price"))
+    if expected_close > 0 and last_px > 0:
+        if abs(last_px - expected_close) / expected_close > 0.008:
+            return False
+    return True
+
+
 def fetch_yahoo_market_data(target_date_str):
-    """從 Yahoo Finance 取得指定交易日之加權分時走勢與全球主要指數/匯率"""
-    intraday_points = []
-    days_ago = max(0, (datetime.now(TST).date() - datetime.strptime(target_date_str, "%Y-%m-%d").date()).days)
-    twii_range = "5d" if days_ago <= 3 else "1mo"
+    """從 Yahoo Finance 取得近一個月各交易日加權分時走勢與全球主要指數/匯率"""
+    intraday_by_date = {}
+    day_range_by_date = {}
     twii = get_json(
         "https://query1.finance.yahoo.com/v8/finance/chart/%5ETWII",
-        params={"interval": "5m", "range": twii_range},
+        params={"interval": "5m", "range": "1mo"},
         sleep_after=0.4,
     )
-    intraday_low = None
-    intraday_high = None
     if twii and twii.get("chart", {}).get("result"):
         res0 = twii["chart"]["result"][0]
         meta0 = res0.get("meta", {})
@@ -1547,39 +1556,56 @@ def fetch_yahoo_market_data(target_date_str):
         lows = quote0.get("low", [])
         highs = quote0.get("high", [])
         vols = quote0.get("volume", [])
-        valid_lows = []
-        valid_highs = []
-        seen_times = set()
+
+        lows_by_date = {}
+        highs_by_date = {}
+        seen_by_date = {}
+
         for ts, c, lo, hi, v in zip(timestamps, closes, lows, highs, vols):
             dt_tst = datetime.fromtimestamp(ts, tz=TST)
-            if dt_tst.strftime("%Y-%m-%d") != target_date_str:
+            d_str = dt_tst.strftime("%Y-%m-%d")
+            hm_str = dt_tst.strftime("%H:%M")
+            if hm_str < "08:55" or hm_str > "13:35":
                 continue
             if lo is not None and float(lo) > 0:
-                valid_lows.append(float(lo))
+                lows_by_date.setdefault(d_str, []).append(float(lo))
             if hi is not None and float(hi) > 0:
-                valid_highs.append(float(hi))
+                highs_by_date.setdefault(d_str, []).append(float(hi))
             if c is not None:
-                dt_str = dt_tst.strftime("%H:%M")
-                if dt_str in seen_times:
+                seen = seen_by_date.setdefault(d_str, set())
+                if hm_str in seen:
                     continue
-                seen_times.add(dt_str)
-                intraday_points.append({
-                    "time": dt_str,
+                seen.add(hm_str)
+                intraday_by_date.setdefault(d_str, []).append({
+                    "time": hm_str,
                     "price": round(float(c), 2),
                     "vol": int(v or 0),
                 })
 
-        reg_ts = meta0.get("regularMarketTime")
-        reg_is_target = bool(reg_ts and datetime.fromtimestamp(reg_ts, tz=TST).strftime("%Y-%m-%d") == target_date_str)
-        if reg_is_target:
-            if meta0.get("regularMarketDayLow"):
-                valid_lows.append(float(meta0["regularMarketDayLow"]))
-            if meta0.get("regularMarketDayHigh"):
-                valid_highs.append(float(meta0["regularMarketDayHigh"]))
-        if valid_lows:
-            intraday_low = round(min(valid_lows), 2)
-        if valid_highs:
-            intraday_high = round(max(valid_highs), 2)
+        for d_str, pts in intraday_by_date.items():
+            pts.sort(key=lambda p: p["time"])
+            d_lows = list(lows_by_date.get(d_str, []))
+            d_highs = list(highs_by_date.get(d_str, []))
+            if d_str == target_date_str:
+                reg_ts = meta0.get("regularMarketTime")
+                reg_is_target = bool(
+                    reg_ts and datetime.fromtimestamp(reg_ts, tz=TST).strftime("%Y-%m-%d") == target_date_str
+                )
+                if reg_is_target:
+                    if meta0.get("regularMarketDayLow"):
+                        d_lows.append(float(meta0["regularMarketDayLow"]))
+                    if meta0.get("regularMarketDayHigh"):
+                        d_highs.append(float(meta0["regularMarketDayHigh"]))
+            day_range_by_date[d_str] = {
+                "dayLow": round(min(d_lows), 2) if d_lows else None,
+                "dayHigh": round(max(d_highs), 2) if d_highs else None,
+                "source": "Yahoo_5m_1mo",
+            }
+
+    intraday_points = intraday_by_date.get(target_date_str, [])
+    target_day_range = day_range_by_date.get(
+        target_date_str, {"dayLow": None, "dayHigh": None, "source": "Yahoo_5m_1mo"}
+    )
 
     global_symbols = [
         ("^DJI", "道瓊工業指數", "美股"),
@@ -1654,7 +1680,7 @@ def fetch_yahoo_market_data(target_date_str):
             "sparkline": sparkline,
         })
 
-    return intraday_points, global_markets, {"dayLow": intraday_low, "dayHigh": intraday_high, "source": "Yahoo_5m_Filtered"}
+    return intraday_points, global_markets, target_day_range, intraday_by_date, day_range_by_date
 
 
 def ensure_30d_macro_series(db, date_str, margin, futures, foreign_tx_oi_by_date):
@@ -2192,8 +2218,43 @@ def main():
     fetch_twse_stock_institutions(ymd, parsed["stocks"], inst)
     margin = fetch_latest_available_twse_margin(ymd, db.get("macroSeries", []), db.get("history", {}))
     tpex = fetch_tpex_data(date_str)
+    prev_day_rec = (db.get("history") or {}).get(date_str) or {}
+    if (
+        tpex.get("instTotal", 0.0) == 0.0
+        and tpex.get("foreign", 0.0) == 0.0
+        and tpex.get("trust", 0.0) == 0.0
+    ):
+        prev_tpex = prev_day_rec.get("tpex") or {}
+        if prev_tpex.get("date") == (tpex.get("date") or date_str) and (
+            prev_tpex.get("instTotal", 0.0) != 0.0 or prev_tpex.get("foreign", 0.0) != 0.0
+        ):
+            for k in ("foreign", "trust", "dealer", "instTotal"):
+                tpex[k] = prev_tpex.get(k, 0.0)
+            if tpex.get("turnoverYi", 0.0) == 0.0 and prev_tpex.get("turnoverYi", 0.0) > 0:
+                tpex["turnoverYi"] = prev_tpex["turnoverYi"]
+            print(f"[INFO] Preserved previously synced TPEx institutional data for {date_str}.")
+
+    has_t86_net = any(
+        s["foreignNet"] != 0 or s["trustNet"] != 0 or s["dealerNet"] != 0
+        for s in parsed["stocks"].values()
+    )
+    if not has_t86_net and prev_day_rec.get("stocks"):
+        prev_stocks = prev_day_rec["stocks"]
+        if any(
+            ps.get("foreignNet", 0) != 0 or ps.get("trustNet", 0) != 0
+            for ps in prev_stocks.values()
+        ):
+            for code, st in parsed["stocks"].items():
+                ps = prev_stocks.get(code)
+                if ps:
+                    st["foreignNet"] = ps.get("foreignNet", 0)
+                    st["trustNet"] = ps.get("trustNet", 0)
+                    st["dealerNet"] = ps.get("dealerNet", 0)
+                    st["totalInstNet"] = ps.get("totalInstNet", 0)
+            print(f"[INFO] Preserved previously synced T86 stock chip data for {date_str}.")
+
     futures, foreign_tx_oi_by_date = fetch_taifex_data(date_str)
-    intraday, global_markets, day_range = fetch_yahoo_market_data(date_str)
+    intraday, global_markets, day_range, intraday_by_date, day_range_by_date = fetch_yahoo_market_data(date_str)
     if isinstance(day_range, dict):
         if day_range.get("dayLow") is not None:
             parsed["taiex"]["dayLow"] = day_range["dayLow"]
@@ -2267,6 +2328,36 @@ def main():
 
     sorted_dates = sorted(history.keys(), reverse=True)[:MAX_HISTORY_DAYS]
     trimmed_history = {d: history[d] for d in sorted_dates}
+
+    for hist_d, hist_day in trimmed_history.items():
+        if hist_d == date_str:
+            continue
+        hist_taiex = hist_day.get("taiex") or {}
+        expected_close = parse_float(hist_taiex.get("close"))
+        existing_pts = hist_day.get("intraday") or []
+        if _is_intraday_valid(existing_pts, expected_close, is_current_day=False):
+            continue
+        cand_pts = intraday_by_date.get(hist_d) or []
+        if not cand_pts:
+            continue
+        cand_valid = _is_intraday_valid(cand_pts, expected_close, is_current_day=False)
+        cand_better = (
+            len(cand_pts) > len(existing_pts)
+            and expected_close > 0
+            and abs(cand_pts[-1]["price"] - expected_close) / expected_close <= 0.015
+        )
+        if cand_valid or cand_better:
+            hist_day["intraday"] = cand_pts
+            cand_rng = day_range_by_date.get(hist_d) or {}
+            if cand_rng.get("dayLow") is not None:
+                hist_taiex["dayLow"] = cand_rng["dayLow"]
+            if cand_rng.get("dayHigh") is not None:
+                hist_taiex["dayHigh"] = cand_rng["dayHigh"]
+            hist_taiex["dayRangeSource"] = cand_rng.get("source", "Yahoo_5m_1mo")
+            print(
+                f"[INFO] Repaired historical TAIEX intraday for {hist_d}: "
+                f"{len(existing_pts)} -> {len(cand_pts)} pts"
+            )
 
     output = {
         "latestDate": sorted_dates[0],

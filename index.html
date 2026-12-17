@@ -82,8 +82,11 @@
     <!-- 1. Bull/Bear Thermometer -->
     <section id="sec-overview" class="card p-4 sm:p-5">
       <div class="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <div class="text-xs text-gray-400 mb-1">大盤多空溫度計（綜合現貨法人、外資期貨未平倉、漲跌家數與指數動能）</div>
+        <div class="flex-1 min-w-[260px]">
+          <div class="flex items-center justify-between gap-2 mb-1">
+            <div class="text-xs text-gray-400">大盤多空溫度計（綜合現貨法人、外資期貨未平倉、漲跌家數與指數動能）</div>
+            <span id="overviewDataDate" class="text-[11px] text-gray-400 tabular-nums shrink-0 lg:hidden">資料日期 --/--</span>
+          </div>
           <div class="flex items-baseline gap-3">
             <span id="regimeLabel" class="text-2xl sm:text-3xl font-bold text-red-400">--</span>
             <span id="scoreValue" class="text-2xl sm:text-3xl font-extrabold tabular-nums text-red-400">--</span>
@@ -91,6 +94,9 @@
           </div>
         </div>
         <div class="w-full sm:w-96">
+          <div class="hidden lg:flex justify-end mb-1">
+            <span id="overviewDataDateLg" class="text-[11px] text-gray-400 tabular-nums">資料日期 --/--</span>
+          </div>
           <div class="flex justify-between text-[11px] text-gray-400 mb-1">
             <span>-100 空方</span>
             <span>0 中性</span>
@@ -115,7 +121,8 @@
             </div>
           </div>
           <div class="text-right">
-            <div class="text-xs text-gray-400">集中市場成交金額</div>
+            <div id="taiexDataDate" class="text-[11px] text-gray-400 tabular-nums">資料日期 --/--</div>
+            <div class="text-xs text-gray-400 mt-0.5">集中市場成交金額</div>
             <div id="taiexTurnover" class="text-lg font-bold tabular-nums text-gray-100 mt-0.5">-- 億元</div>
           </div>
         </div>
@@ -129,7 +136,10 @@
 
       <div class="card p-4 sm:p-5 lg:col-span-5 flex flex-col justify-between space-y-4">
         <div>
-          <div class="text-xs text-gray-400 mb-2">指數與期貨核心報價</div>
+          <div class="flex items-center justify-between mb-2">
+            <span class="text-xs text-gray-400">指數與期貨核心報價</span>
+            <span id="quotesDataDate" class="text-[11px] text-gray-400 tabular-nums">資料日期 --/--</span>
+          </div>
           <div class="divide-y divide-white/10">
             <div class="py-2.5 flex items-center justify-between">
               <div>
@@ -181,7 +191,7 @@
       <div class="card p-4 sm:p-5 space-y-3">
         <div class="flex items-center justify-between">
           <h2 class="text-sm font-bold text-white">三大法人現貨買賣超（上市）</h2>
-          <span class="text-[11px] text-gray-400">單位：億元</span>
+          <span id="instDataDate" class="text-[11px] text-gray-400 tabular-nums">單位：億元 · 資料日期 --/--</span>
         </div>
         <div class="flex items-baseline justify-between border-b border-white/10 pb-3">
           <span class="text-xs text-gray-400">三大法人合計</span>
@@ -233,7 +243,7 @@
       <div class="card p-4 sm:p-5 space-y-3">
         <div class="flex items-center justify-between">
           <h2 class="text-sm font-bold text-white">信用交易（融資 / 融券）</h2>
-          <span id="marginDataDate" class="text-[11px] text-gray-400">集中市場</span>
+          <span id="marginDataDate" class="text-[11px] text-gray-400 tabular-nums">集中市場</span>
         </div>
         <div class="flex items-baseline justify-between border-b border-white/10 pb-3">
           <div>
@@ -264,7 +274,7 @@
       <div class="card p-4 sm:p-5 space-y-3">
         <div class="flex items-center justify-between">
           <h2 class="text-sm font-bold text-white">三大法人期貨盤後與選擇權</h2>
-          <span class="text-[11px] text-gray-400">TAIFEX</span>
+          <span id="futuresDataDate" class="text-[11px] text-gray-400 tabular-nums">TAIFEX · 資料日期 --/--</span>
         </div>
         <div class="flex items-baseline justify-between border-b border-white/10 pb-3">
           <div>
@@ -299,12 +309,15 @@
 
     <!-- 4. Tomorrow's Precautions (明日注意事項 - 每日隨盤勢與籌碼動態更新) -->
     <section id="sec-ai" class="card p-4 sm:p-5">
-      <div class="flex items-center justify-between mb-2.5">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
         <div class="flex items-center gap-2">
           <span class="text-base">📋</span>
           <h2 class="text-base font-bold text-white tracking-wide">明日注意事項</h2>
         </div>
-        <span id="briefBadge" class="text-[11px] text-indigo-300 bg-indigo-500/10 border border-indigo-400/20 px-2.5 py-0.5 rounded-full font-medium">每日盤後動態解析</span>
+        <div class="flex items-center gap-2">
+          <span id="briefBadge" class="text-[11px] text-indigo-300 bg-indigo-500/10 border border-indigo-400/20 px-2.5 py-0.5 rounded-full font-medium">每日盤後動態解析</span>
+          <span id="briefDataDate" class="text-[11px] text-gray-400 tabular-nums">資料日期 --/--</span>
+        </div>
       </div>
 
       <div id="tomorrowBriefBody" class="divide-y divide-white/10 text-xs sm:text-sm text-gray-200 tabular-nums">
@@ -334,9 +347,12 @@
           <h2 class="text-sm font-bold text-white">產業類股資金熱力圖（點擊族群可篩選成分股）</h2>
           <p class="text-[11px] text-gray-400 mt-0.5">依上市個股成交金額排序；漲跌幅為類股指數，成交比重以可分類上市個股成交額計算</p>
         </div>
-        <button id="clearSectorFilterBtn" class="hidden text-xs px-2.5 py-1 rounded bg-white/10 hover:bg-white/20 text-gray-200 transition">
-          清除族群篩選 ✕
-        </button>
+        <div class="flex items-center gap-2">
+          <button id="clearSectorFilterBtn" class="hidden text-xs px-2.5 py-1 rounded bg-white/10 hover:bg-white/20 text-gray-200 transition">
+            清除族群篩選 ✕
+          </button>
+          <span id="sectorDataDate" class="text-[11px] text-gray-400 tabular-nums">資料日期 --/--</span>
+        </div>
       </div>
       <div id="sectorGrid" class="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-2"></div>
 
@@ -352,38 +368,44 @@
     <!-- 6. Rankings -->
     <section id="sec-rank" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
       <div class="card p-4">
-        <h3 class="text-xs font-bold text-red-400 mb-3 flex items-center justify-between">
+        <h3 class="text-xs font-bold text-red-400 mb-3 flex items-center justify-between gap-2">
           <span>強勢漲幅排行</span>
-          <span class="text-[11px] text-gray-500 font-normal">成交 &ge; 800 張</span>
+          <span id="gainersDataDate" class="text-[11px] text-gray-400 font-normal tabular-nums">成交 &ge; 800 張 · 資料日期 --/--</span>
         </h3>
         <div id="listGainers" class="space-y-1.5 text-xs"></div>
       </div>
 
       <div class="card p-4">
-        <h3 class="text-xs font-bold text-emerald-400 mb-3 flex items-center justify-between">
+        <h3 class="text-xs font-bold text-emerald-400 mb-3 flex items-center justify-between gap-2">
           <span>弱勢跌幅排行</span>
-          <span class="text-[11px] text-gray-500 font-normal">成交 &ge; 800 張</span>
+          <span id="losersDataDate" class="text-[11px] text-gray-400 font-normal tabular-nums">成交 &ge; 800 張 · 資料日期 --/--</span>
         </h3>
         <div id="listLosers" class="space-y-1.5 text-xs"></div>
       </div>
 
       <div class="card p-4">
-        <div class="flex items-center justify-between mb-3">
+        <div class="flex items-center justify-between gap-2 mb-3">
           <h3 id="foreignRankTitle" class="text-xs font-bold text-indigo-300">外資買超前八強</h3>
-          <div class="flex rounded bg-[#0B0F19] p-0.5 text-[10px]">
-            <button id="btnForeignBuy" class="px-2 py-0.5 rounded bg-indigo-500/30 text-white font-semibold">買超</button>
-            <button id="btnForeignSell" class="px-2 py-0.5 rounded text-gray-400 hover:text-white">賣超</button>
+          <div class="flex items-center gap-2">
+            <span id="foreignRankDataDate" class="text-[11px] text-gray-400 tabular-nums">--/--</span>
+            <div class="flex rounded bg-[#0B0F19] p-0.5 text-[10px]">
+              <button id="btnForeignBuy" class="px-2 py-0.5 rounded bg-indigo-500/30 text-white font-semibold">買超</button>
+              <button id="btnForeignSell" class="px-2 py-0.5 rounded text-gray-400 hover:text-white">賣超</button>
+            </div>
           </div>
         </div>
         <div id="listForeignRank" class="space-y-1.5 text-xs"></div>
       </div>
 
       <div class="card p-4">
-        <div class="flex items-center justify-between mb-3">
+        <div class="flex items-center justify-between gap-2 mb-3">
           <h3 id="trustRankTitle" class="text-xs font-bold text-amber-300">投信買超前八強</h3>
-          <div class="flex rounded bg-[#0B0F19] p-0.5 text-[10px]">
-            <button id="btnTrustBuy" class="px-2 py-0.5 rounded bg-amber-500/30 text-white font-semibold">買超</button>
-            <button id="btnTrustSell" class="px-2 py-0.5 rounded text-gray-400 hover:text-white">賣超</button>
+          <div class="flex items-center gap-2">
+            <span id="trustRankDataDate" class="text-[11px] text-gray-400 tabular-nums">--/--</span>
+            <div class="flex rounded bg-[#0B0F19] p-0.5 text-[10px]">
+              <button id="btnTrustBuy" class="px-2 py-0.5 rounded bg-amber-500/30 text-white font-semibold">買超</button>
+              <button id="btnTrustSell" class="px-2 py-0.5 rounded text-gray-400 hover:text-white">賣超</button>
+            </div>
           </div>
         </div>
         <div id="listTrustRank" class="space-y-1.5 text-xs"></div>
@@ -392,9 +414,9 @@
 
     <!-- 7. Global Markets & FX -->
     <section id="sec-global" class="card p-4 sm:p-5">
-      <div class="flex items-center justify-between mb-3">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
         <h2 class="text-sm font-bold text-white">國際股市、台積電 ADR 與關鍵匯率</h2>
-        <span class="text-[11px] text-gray-400">近 5 日走勢與最新收盤</span>
+        <span id="globalDataDate" class="text-[11px] text-gray-400 tabular-nums">近 5 日走勢與最新收盤</span>
       </div>
       <div id="globalList" class="divide-y divide-white/10"></div>
     </section>
@@ -817,6 +839,12 @@
       return (num > 0 ? '+' : '') + num.toLocaleString('en-US');
     }
 
+    function fmtMmDd(dateStr) {
+      if (!dateStr) return '--/--';
+      const s = String(dateStr).trim();
+      return s.length >= 10 ? s.slice(5, 10).replace('-', '/') : s.replace('-', '/');
+    }
+
     async function initApp() {
       let usingSeedFallback = false;
       try {
@@ -963,6 +991,30 @@
       if (dateSelect && dateSelect.value !== dateStr) {
         dateSelect.value = dateStr;
       }
+
+      const bd = currentDay.blockDates || {};
+      const dayMmDd = fmtMmDd(currentDay.date);
+      const taiexMmDd = fmtMmDd(bd.taiex || currentDay.taiex?.date || currentDay.date);
+      const tpexMmDd = fmtMmDd(currentDay.tpex?.date || bd.tpex || currentDay.date);
+      const instMmDd = fmtMmDd(currentDay.institutions?.date || bd.institutions || currentDay.date);
+      const futMmDd = fmtMmDd(currentDay.futures?.dayDate || currentDay.futures?.date || bd.futuresDay || currentDay.date);
+      const stocksMmDd = fmtMmDd(bd.stocks || currentDay.date);
+      const briefMmDd = fmtMmDd(bd.tomorrowBrief || currentDay.date);
+
+      document.getElementById('overviewDataDate').textContent = `資料日期 ${dayMmDd}`;
+      document.getElementById('overviewDataDateLg').textContent = `資料日期 ${dayMmDd}`;
+      document.getElementById('taiexDataDate').textContent = `資料日期 ${taiexMmDd}`;
+      document.getElementById('quotesDataDate').textContent =
+        tpexMmDd !== futMmDd ? `期貨 ${futMmDd} · 櫃買 ${tpexMmDd}` : `資料日期 ${futMmDd}`;
+      document.getElementById('instDataDate').textContent =
+        tpexMmDd !== instMmDd ? `單位：億元 · 資料日期 ${instMmDd}（上櫃 ${tpexMmDd}）` : `單位：億元 · 資料日期 ${instMmDd}`;
+      document.getElementById('futuresDataDate').textContent = `TAIFEX · 資料日期 ${futMmDd}`;
+      document.getElementById('briefDataDate').textContent = `資料日期 ${briefMmDd}`;
+      document.getElementById('sectorDataDate').textContent = `資料日期 ${stocksMmDd}`;
+      document.getElementById('gainersDataDate').textContent = `成交 ≥ 800 張 · ${stocksMmDd}`;
+      document.getElementById('losersDataDate').textContent = `成交 ≥ 800 張 · ${stocksMmDd}`;
+      document.getElementById('foreignRankDataDate').textContent = stocksMmDd;
+      document.getElementById('trustRankDataDate').textContent = stocksMmDd;
 
       const score = currentDay.score || 0;
       const regimeEl = document.getElementById('regimeLabel');
@@ -1340,6 +1392,15 @@
     }
 
     function renderGlobalMarkets(markets) {
+      const globalDateEl = document.getElementById('globalDataDate');
+      if (globalDateEl && DB) {
+        const rawUpdated = String(DB.updatedAt || DB.latestDate || '');
+        const mDate = rawUpdated.match(/^(\d{4}-\d{2}-\d{2})(?:\s+(\d{2}:\d{2}))?/);
+        const dateLabel = mDate
+          ? `${fmtMmDd(mDate[1])}${mDate[2] ? ' ' + mDate[2] : ''}`
+          : fmtMmDd(DB.latestDate);
+        globalDateEl.textContent = `近 5 日走勢與最新收盤 · 同步日期 ${dateLabel}`;
+      }
       const list = document.getElementById('globalList');
       list.innerHTML = '';
       markets.forEach(m => {
