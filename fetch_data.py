@@ -100,6 +100,17 @@ INDEX_TO_SECTOR_MAP = {
 }
 
 
+_LEGACY_TLS_HOSTS = (
+    "www.twse.com.tw",
+    "openapi.twse.com.tw",
+    "www.tpex.org.tw",
+    "www.taifex.com.tw",
+    "openapi.taifex.com.tw",
+    "histock.tw",
+    "stock.wearn.com",
+)
+
+
 class LegacySSLAdapter(HTTPAdapter):
     """解決台灣期交所/證交所舊版 TLS 憑證交握相容性問題"""
     def init_poolmanager(self, *args, **kwargs):
@@ -117,7 +128,8 @@ class LegacySSLAdapter(HTTPAdapter):
 
 
 SESSION = requests.Session()
-SESSION.mount("https://", LegacySSLAdapter())
+for _host in _LEGACY_TLS_HOSTS:
+    SESSION.mount(f"https://{_host}", LegacySSLAdapter())
 SESSION.headers.update({
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                   "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -126,10 +138,15 @@ SESSION.headers.update({
 })
 
 
+def _should_verify_tls(url):
+    return not any(host in str(url) for host in _LEGACY_TLS_HOSTS)
+
+
 def get_json(url, params=None, headers=None, retries=3, sleep_after=1.0):
+    verify_tls = _should_verify_tls(url)
     for attempt in range(retries):
         try:
-            resp = SESSION.get(url, params=params, headers=headers, timeout=20, verify=False)
+            resp = SESSION.get(url, params=params, headers=headers, timeout=20, verify=verify_tls)
             if resp.status_code == 200:
                 data = resp.json()
                 if sleep_after > 0:
@@ -183,9 +200,9 @@ def parse_float(val, default=0.0):
 def apply_reported_sign(value, sign_raw):
     """Apply an exchange sign column without flipping values already signed."""
     value = parse_float(value)
-    sign_text = str(sign_raw or "").strip()
-    negative = any(mark in sign_text for mark in ("-", "−", "－", "負"))
-    positive = "+" in sign_text or "正" in sign_text
+    sign_text = html.unescape(re.sub(r"<[^>]+>", "", str(sign_raw or ""))).strip()
+    negative = any(mark in sign_text for mark in ("-", "−", "－", "負", "▼", "跌"))
+    positive = any(mark in sign_text for mark in ("+", "正", "▲", "漲"))
     if value < 0:
         return value
     if negative:
@@ -228,8 +245,8 @@ def fetch_company_industry_map():
 
 
 def find_latest_twse_mi_index(now_tst):
-    """往回搜尋最近一個有收盤資料的交易日 (最多回溯 10 天)"""
-    for offset in range(10):
+    """往回搜尋最近一個有收盤資料的交易日 (最多回溯 20 天以涵蓋春節長假)"""
+    for offset in range(20):
         dt = now_tst - timedelta(days=offset)
         if dt.weekday() >= 5:
             continue
@@ -339,40 +356,6 @@ def parse_twse_mi_index(mi_data, industry_map):
                     "totalInstNet": 0,
                 }
 
-    all_securities = {}
-    for t in tables:
-        if "每日收盤行情" in t.get("title", ""):
-            for r in t.get("data", []):
-                s_code = str(r[0]).strip()
-                s_name = str(r[1]).strip()
-                if not s_code or not s_code.isalnum():
-                    continue
-                s_vol_shares = parse_float(r[2])
-                s_turnover_ntd = parse_float(r[4])
-                s_close = parse_float(r[8])
-                if s_close <= 0:
-                    continue
-                s_sign = str(r[9])
-                s_diff = apply_reported_sign(r[10], s_sign)
-                s_prev = s_close - s_diff
-                s_pct = round((s_diff / s_prev * 100.0), 2) if s_prev > 0 else 0.0
-                s_sector = "ETF" if s_code.startswith("00") else industry_map.get(s_code, "其他業")
-                all_securities[s_code] = {
-                    "code": s_code,
-                    "name": s_name,
-                    "sector": s_sector,
-                    "isEtf": s_code.startswith("00"),
-                    "close": round(s_close, 2),
-                    "change": round(s_diff, 2),
-                    "changePct": s_pct,
-                    "volumeLots": int(round(s_vol_shares / 1000.0)),
-                    "turnoverYi": round(s_turnover_ntd / 1e8, 2),
-                    "foreignNet": 0,
-                    "trustNet": 0,
-                    "dealerNet": 0,
-                    "totalInstNet": 0,
-                }
-
     total_stock_turnover = sum(sector_turnover_acc.values()) or 1.0
     sectors_list = []
     for sec_name, pct_val in sector_change_map.items():
@@ -387,18 +370,8 @@ def parse_twse_mi_index(mi_data, industry_map):
     sectors_list.sort(key=lambda x: x["turnoverYi"], reverse=True)
     sectors_list = sectors_list[:21]
 
-    all_close_prices = {}
-    for t in tables:
-        if "每日收盤行情" in t.get("title", ""):
-            for r in t.get("data", []):
-                c_code = str(r[0]).strip()
-                c_px = parse_float(r[8])
-                if c_code and c_px > 0:
-                    all_close_prices[c_code] = c_px
-
     stock_turnover_yi = round(total_stock_turnover / 1e8, 2)
     return {
-        "allClosePrices": all_close_prices,
         "taiex": {
             "close": taiex_close,
             "change": taiex_change,
@@ -416,41 +389,6 @@ def parse_twse_mi_index(mi_data, industry_map):
         "sectors": sectors_list,
         "stocks": stocks,
     }
-
-
-def enrich_etf_close_prices(ymd, all_close_prices):
-    """
-    MI_INDEX (ALLBUT0999) 僅包含一般股票，不含 00xx ETF；
-    透過 MI_INDEX (type=0099P) 與 STOCK_DAY_ALL 補齊所有 00 開頭 ETF 收盤價。
-    """
-    before_cnt = len(all_close_prices)
-    etf_mi = get_json(
-        "https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX",
-        params={"response": "json", "date": ymd, "type": "0099P"},
-        sleep_after=0.8,
-    )
-    if isinstance(etf_mi, dict) and etf_mi.get("stat") == "OK":
-        for t in etf_mi.get("tables", []):
-            if "每日收盤行情" in t.get("title", ""):
-                for r in t.get("data", []):
-                    if not r or len(r) < 9:
-                        continue
-                    c_code = str(r[0]).strip()
-                    c_px = parse_float(r[8])
-                    if c_code and c_px > 0:
-                        all_close_prices[c_code] = c_px
-
-    if len(all_close_prices) == before_cnt:
-        day_all = get_json("https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL", sleep_after=0.5)
-        if isinstance(day_all, list):
-            for row in day_all:
-                c_code = str(row.get("Code", "")).strip()
-                c_px = parse_float(row.get("ClosingPrice"))
-                if c_code and c_px > 0 and c_code not in all_close_prices:
-                    all_close_prices[c_code] = c_px
-
-    print(f"[INFO] Enriched close prices for ETFs: {before_cnt} -> {len(all_close_prices)} securities.")
-    return all_close_prices
 
 
 def _extract_name_and_diff_from_dict(row_dict):
@@ -739,7 +677,7 @@ def _fetch_public_full_market_institutions(ymd):
     return None
 
 
-def fetch_twse_institutions(ymd, all_close_prices=None):
+def fetch_twse_institutions(ymd):
     """
     抓取集中市場三大法人買賣金額統計：
     1. 第一順位（官方完整全市場口徑）：證交所 BFI82U 已包含一般交易、盤後定價、鉅額交易與零股交易，
@@ -845,7 +783,7 @@ def fetch_twse_institutions(ymd, all_close_prices=None):
     return res
 
 
-def fetch_twse_stock_institutions(ymd, stocks, all_close_prices=None, inst_summary=None):
+def fetch_twse_stock_institutions(ymd, stocks, inst_summary=None):
     """
     抓取個股三大法人買賣超日報 (T86) 並寫入 stocks 字典（優先複用 inst_summary 已抓取的快取列）。
     """
@@ -1099,12 +1037,21 @@ def fetch_tpex_data(date_str):
                 if tpex_res["valid"]:
                     break
 
+    target_tpex_date = tpex_res["date"] if tpex_res["valid"] and tpex_res["date"] else date_str
+    target_tpex_dt = datetime.strptime(target_tpex_date, "%Y-%m-%d")
+    target_roc_date = f"{target_tpex_dt.year - 1911:03d}{target_tpex_dt.month:02d}{target_tpex_dt.day:02d}"
+
     mkt_list = get_json("https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes", sleep_after=0.5)
     if isinstance(mkt_list, list) and mkt_list:
         day_rows = [
             r for r in mkt_list
-            if str(r.get("Date", "")).strip() == tpex_roc_date
+            if str(r.get("Date", "")).strip() == target_roc_date
         ]
+        if not day_rows and target_roc_date != tpex_roc_date:
+            day_rows = [
+                r for r in mkt_list
+                if str(r.get("Date", "")).strip() == tpex_roc_date
+            ]
         total_amt = sum(parse_float(r.get("TransactionAmount")) for r in day_rows)
         if total_amt > 0:
             tpex_res["turnoverYi"] = round(total_amt / 1e8, 2)
@@ -1113,10 +1060,13 @@ def fetch_tpex_data(date_str):
     if isinstance(tpex_inst_list, list) and tpex_inst_list:
         f_total, f_main, f_dlr = None, 0.0, 0.0
         d_total, d_self, d_hedge = None, 0.0, 0.0
+        inst_roc_date = target_roc_date
+        if not any(isinstance(i, dict) and str(i.get("Date", "")).strip() == inst_roc_date for i in tpex_inst_list):
+            inst_roc_date = tpex_roc_date
         for item in tpex_inst_list:
             if not isinstance(item, dict):
                 continue
-            if str(item.get("Date", "")).strip() != tpex_roc_date:
+            if str(item.get("Date", "")).strip() != inst_roc_date:
                 continue
             raw_name, raw_ntd = _extract_name_and_diff_from_dict(item)
             name = re.sub(r"\s+", "", raw_name)
@@ -1219,6 +1169,8 @@ def fetch_taifex_data(date_str):
     start_14d = (dt_curr - timedelta(days=14)).strftime("%Y/%m/%d")
     start_55d = (dt_curr - timedelta(days=55)).strftime("%Y/%m/%d")
 
+    is_third_wednesday = (dt_curr.weekday() == 2 and 15 <= dt_curr.day <= 21)
+
     fut_res = {
         "date": date_str,
         "dayDate": date_str,
@@ -1227,7 +1179,7 @@ def fetch_taifex_data(date_str):
         "txClose": 0,
         "txChange": 0,
         "txChangePct": 0.0,
-        "isSettlementDay": False,
+        "isSettlementDay": is_third_wednesday,
         "nextFrontContractMonth": "",
         "txNightDate": "",
         "txNightSessionLabel": "",
@@ -1247,6 +1199,7 @@ def fetch_taifex_data(date_str):
         "txTotalOI": 0,
         "mtxTotalOI": 0,
         "tmfTotalOI": 0,
+        "oiAvailable": False,
         "foreignTxOI": 0,
         "foreignTxDiff": 0,
         "foreignTxOiAction": "",
@@ -1273,6 +1226,7 @@ def fetch_taifex_data(date_str):
     foreign_tx_oi_by_date = {}
     trust_tx_oi_by_date = {}
     dealer_tx_oi_by_date = {}
+    has_today_tx_oi = False
     if len(oi_rows) >= 2:
         for r in oi_rows[1:]:
             if len(r) < 14:
@@ -1299,6 +1253,7 @@ def fetch_taifex_data(date_str):
                 if prod == "臺股期貨":
                     if "外資" in identity:
                         fut_res["foreignTxOI"] = net_oi
+                        has_today_tx_oi = True
                     elif "投信" in identity:
                         fut_res["trustTxOI"] = net_oi
                     elif "自營商" in identity:
@@ -1318,8 +1273,9 @@ def fetch_taifex_data(date_str):
                     elif "自營商" in identity:
                         fut_res["dealerTmfOI"] = net_oi
 
+        fut_res["oiAvailable"] = has_today_tx_oi
         prev_tx_dates = sorted(d for d in foreign_tx_oi_by_date if d < date_str)
-        if prev_tx_dates:
+        if has_today_tx_oi and prev_tx_dates:
             prev_d = prev_tx_dates[-1]
             fut_res["foreignTxDiff"] = fut_res["foreignTxOI"] - foreign_tx_oi_by_date[prev_d]
             if prev_d in trust_tx_oi_by_date:
@@ -1330,13 +1286,19 @@ def fetch_taifex_data(date_str):
                 f"[INFO] TAIFEX TX OI daily change ({prev_d} -> {date_str}): "
                 f"foreign={fut_res['foreignTxOI']} - ({foreign_tx_oi_by_date[prev_d]}) = {fut_res['foreignTxDiff']:+d}"
             )
+        elif not has_today_tx_oi:
+            print(f"[WARN] TAIFEX institutional OI for {date_str} not yet published in CSV.")
     else:
         oi_data = get_json(
             "https://openapi.taifex.com.tw/v1/MarketDataOfMajorInstitutionalTradersDetailsOfFuturesContractsBytheDate",
             sleep_after=0.6,
         )
         if isinstance(oi_data, list):
+            ymd_compact = dt_curr.strftime("%Y%m%d")
             for r in oi_data:
+                row_d = re.sub(r"\D", "", str(r.get("Date", "")))
+                if row_d and row_d != ymd_compact:
+                    continue
                 code = str(r.get("ContractCode", "")).strip()
                 identity = str(r.get("Item", "")).strip()
                 net_oi = parse_int(r.get("OpenInterestNetVolume"))
@@ -1345,6 +1307,7 @@ def fetch_taifex_data(date_str):
                     if "外資" in identity:
                         fut_res["foreignTxOI"] = net_oi
                         fut_res["foreignTxDiff"] = net_diff
+                        fut_res["oiAvailable"] = True
                     elif "投信" in identity:
                         fut_res["trustTxOI"] = net_oi
                         fut_res["trustTxDiff"] = net_diff
@@ -1424,9 +1387,19 @@ def fetch_taifex_data(date_str):
                 fut_res["txClose"] = c_val
                 fut_res["txChange"] = d_val
                 fut_res["txChangePct"] = p_val
+                if is_third_wednesday and f_month == dt_curr.strftime("%Y%m"):
+                    fut_res["isSettlementDay"] = True
+                    today_months = sorted({
+                        r[idx_month].strip() for r in regular_oi_rows
+                        if r[idx_month].strip() > f_month
+                    })
+                    if today_months:
+                        fut_res["nextFrontContractMonth"] = today_months[0]
 
                 if night_rows:
-                    latest_nd = max(norm_d(r[idx_date]) for r in night_rows)
+                    post_close_dates = sorted({norm_d(r[idx_date]) for r in night_rows if norm_d(r[idx_date]) > date_str})
+                    prior_dates = sorted({norm_d(r[idx_date]) for r in night_rows if norm_d(r[idx_date]) <= date_str})
+                    latest_nd = post_close_dates[0] if post_close_dates else (prior_dates[-1] if prior_dates else "")
                     n_candidates = sorted(
                         [r for r in night_rows if norm_d(r[idx_date]) == latest_nd],
                         key=lambda r: (
@@ -1450,11 +1423,11 @@ def fetch_taifex_data(date_str):
                             fut_res["txNightSessionLabel"] = (
                                 f"至 {latest_nd[5:].replace('-', '/')} 05:00 收盤（前一晚 {_prev_d} 盤後夜盤）"
                                 if _is_prior
-                                else f"{latest_nd[5:].replace('-', '/')} 盤後交易時段"
+                                else f"至 {latest_nd[5:].replace('-', '/')} 05:00 收盤（{date_str[5:].replace('-', '/')} 盤後夜盤）"
                             )
                         except Exception:
                             fut_res["txNightIsPriorSession"] = latest_nd <= date_str
-                            fut_res["txNightSessionLabel"] = f"至 {latest_nd[5:].replace('-', '/')} 05:00 收盤（前一晚夜盤）"
+                            fut_res["txNightSessionLabel"] = f"至 {latest_nd[5:].replace('-', '/')} 05:00 收盤（盤後夜盤）"
                         fut_res["txNightContractMonth"] = n_front[idx_month].strip()
                         fut_res["txNightClose"] = nc
                         fut_res["txNightChange"] = nd
@@ -1474,7 +1447,9 @@ def fetch_taifex_data(date_str):
                 fut_res["tmfChangePct"] = p_val
 
                 if night_rows:
-                    latest_nd = max(norm_d(r[idx_date]) for r in night_rows)
+                    post_close_dates = sorted({norm_d(r[idx_date]) for r in night_rows if norm_d(r[idx_date]) > date_str})
+                    prior_dates = sorted({norm_d(r[idx_date]) for r in night_rows if norm_d(r[idx_date]) <= date_str})
+                    latest_nd = post_close_dates[0] if post_close_dates else (prior_dates[-1] if prior_dates else "")
                     n_candidates = sorted(
                         [r for r in night_rows if norm_d(r[idx_date]) == latest_nd],
                         key=lambda r: (
@@ -1551,12 +1526,14 @@ def fetch_taifex_data(date_str):
     return fut_res, foreign_tx_oi_by_date
 
 
-def fetch_yahoo_market_data():
-    """從 Yahoo Finance 取得加權分時走勢與全球主要指數/匯率"""
+def fetch_yahoo_market_data(target_date_str):
+    """從 Yahoo Finance 取得指定交易日之加權分時走勢與全球主要指數/匯率"""
     intraday_points = []
+    days_ago = max(0, (datetime.now(TST).date() - datetime.strptime(target_date_str, "%Y-%m-%d").date()).days)
+    twii_range = "5d" if days_ago <= 3 else "1mo"
     twii = get_json(
         "https://query1.finance.yahoo.com/v8/finance/chart/%5ETWII",
-        params={"interval": "5m", "range": "1d"},
+        params={"interval": "5m", "range": twii_range},
         sleep_after=0.4,
     )
     intraday_low = None
@@ -1570,24 +1547,39 @@ def fetch_yahoo_market_data():
         lows = quote0.get("low", [])
         highs = quote0.get("high", [])
         vols = quote0.get("volume", [])
-        valid_lows = [float(x) for x in lows if x is not None and float(x) > 0]
-        valid_highs = [float(x) for x in highs if x is not None and float(x) > 0]
-        if meta0.get("regularMarketDayLow"):
-            valid_lows.append(float(meta0["regularMarketDayLow"]))
-        if meta0.get("regularMarketDayHigh"):
-            valid_highs.append(float(meta0["regularMarketDayHigh"]))
-        if valid_lows:
-            intraday_low = round(min(valid_lows), 2)
-        if valid_highs:
-            intraday_high = round(max(valid_highs), 2)
-        for ts, c, v in zip(timestamps, closes, vols):
+        valid_lows = []
+        valid_highs = []
+        seen_times = set()
+        for ts, c, lo, hi, v in zip(timestamps, closes, lows, highs, vols):
+            dt_tst = datetime.fromtimestamp(ts, tz=TST)
+            if dt_tst.strftime("%Y-%m-%d") != target_date_str:
+                continue
+            if lo is not None and float(lo) > 0:
+                valid_lows.append(float(lo))
+            if hi is not None and float(hi) > 0:
+                valid_highs.append(float(hi))
             if c is not None:
-                dt_str = datetime.fromtimestamp(ts, tz=TST).strftime("%H:%M")
+                dt_str = dt_tst.strftime("%H:%M")
+                if dt_str in seen_times:
+                    continue
+                seen_times.add(dt_str)
                 intraday_points.append({
                     "time": dt_str,
                     "price": round(float(c), 2),
                     "vol": int(v or 0),
                 })
+
+        reg_ts = meta0.get("regularMarketTime")
+        reg_is_target = bool(reg_ts and datetime.fromtimestamp(reg_ts, tz=TST).strftime("%Y-%m-%d") == target_date_str)
+        if reg_is_target:
+            if meta0.get("regularMarketDayLow"):
+                valid_lows.append(float(meta0["regularMarketDayLow"]))
+            if meta0.get("regularMarketDayHigh"):
+                valid_highs.append(float(meta0["regularMarketDayHigh"]))
+        if valid_lows:
+            intraday_low = round(min(valid_lows), 2)
+        if valid_highs:
+            intraday_high = round(max(valid_highs), 2)
 
     global_symbols = [
         ("^DJI", "道瓊工業指數", "美股"),
@@ -1612,14 +1604,39 @@ def fetch_yahoo_market_data():
             continue
         r0 = data["chart"]["result"][0]
         meta = r0.get("meta", {})
-        closes = [round(float(x), 2) for x in r0.get("indicators", {}).get("quote", [{}])[0].get("close", []) if x is not None]
-        if not closes:
+        ts_list = r0.get("timestamp", [])
+        raw_closes = r0.get("indicators", {}).get("quote", [{}])[0].get("close", [])
+        valid_bars = [(ts, round(float(x), 4)) for ts, x in zip(ts_list, raw_closes) if x is not None]
+        if not valid_bars:
             continue
-        price = round(float(meta.get("regularMarketPrice", closes[-1])), 2)
-        prev = round(float(meta.get("chartPreviousClose", closes[-2] if len(closes) >= 2 else price)), 2)
+        price = round(float(meta.get("regularMarketPrice", valid_bars[-1][1])), 2)
+
+        gmtoffset = int(meta.get("gmtoffset", 0) or 0)
+        mkt_tz = timezone(timedelta(seconds=gmtoffset))
+        reg_ts = meta.get("regularMarketTime")
+        last_bar_ts, last_bar_px = valid_bars[-1]
+        reg_same_day = False
+        if reg_ts:
+            reg_date = datetime.fromtimestamp(reg_ts, tz=mkt_tz).date()
+            last_bar_date = datetime.fromtimestamp(last_bar_ts, tz=mkt_tz).date()
+            reg_same_day = (reg_date <= last_bar_date)
+        elif abs(price - last_bar_px) < 1e-4:
+            reg_same_day = True
+
+        spark_closes = [round(px, 2) for _, px in valid_bars]
+        if reg_same_day:
+            spark_closes[-1] = price
+            prev = round(float(valid_bars[-2][1]), 2) if len(valid_bars) >= 2 else round(
+                float(meta.get("previousClose") or meta.get("chartPreviousClose") or price), 2
+            )
+        else:
+            prev = round(float(last_bar_px), 2)
+            spark_closes.append(price)
+
+        sparkline = spark_closes[-5:]
         chg = round(price - prev, 2)
         pct = round((chg / prev * 100.0), 2) if prev > 0 else 0.0
-        first_5d = round(float(closes[0]), 2) if closes else price
+        first_5d = round(float(sparkline[0]), 2) if sparkline else price
         chg_5d = round(price - first_5d, 2)
         pct_5d = round((chg_5d / first_5d * 100.0), 2) if first_5d > 0 else 0.0
         global_markets.append({
@@ -1634,10 +1651,10 @@ def fetch_yahoo_market_data():
             "changePct": pct,
             "fiveDayChange": chg_5d,
             "fiveDayChangePct": pct_5d,
-            "sparkline": closes[-5:],
+            "sparkline": sparkline,
         })
 
-    return intraday_points, global_markets, {"dayLow": intraday_low, "dayHigh": intraday_high, "source": "Yahoo_5m_and_Meta"}
+    return intraday_points, global_markets, {"dayLow": intraday_low, "dayHigh": intraday_high, "source": "Yahoo_5m_Filtered"}
 
 
 def ensure_30d_macro_series(db, date_str, margin, futures, foreign_tx_oi_by_date):
@@ -1656,7 +1673,8 @@ def ensure_30d_macro_series(db, date_str, margin, futures, foreign_tx_oi_by_date
             "shortChangeLots": parse_int(margin.get("shortChangeLots", margin_row.get("shortChangeLots", 0))),
         })
     today_row = series_map.setdefault(date_str, {"date": date_str})
-    today_row["foreignTxOI"] = futures["foreignTxOI"]
+    if futures.get("oiAvailable", futures.get("foreignTxOI", 0) != 0):
+        today_row["foreignTxOI"] = futures["foreignTxOI"]
 
     for d_key, oi_val in foreign_tx_oi_by_date.items():
         if d_key in series_map:
@@ -1917,10 +1935,29 @@ def build_tomorrow_brief(
     score += max(-12.0, min(12.0, futures["foreignTxDiff"] / 500.0))
     score += max(-8.0, min(8.0, (futures["foreignTxOI"] + 60000) / 5000.0))
 
-    night_pct = futures.get("tmfNightChangePct") or futures.get("txNightChangePct") or 0.0
+    has_tx_night = futures.get("txNightClose", 0) > 0
+    has_tmf_night = futures.get("tmfNightClose", 0) > 0
+    if has_tx_night:
+        night_chg = futures.get("txNightChange", 0)
+        night_pct_val = futures.get("txNightChangePct", 0.0)
+        night_date = futures.get("txNightDate") or ""
+        night_prod = "台指期夜盤"
+    elif has_tmf_night:
+        night_chg = futures.get("tmfNightChange", 0)
+        night_pct_val = futures.get("tmfNightChangePct", 0.0)
+        night_date = futures.get("tmfNightDate") or ""
+        night_prod = "微台夜盤"
+    else:
+        night_chg = 0
+        night_pct_val = 0.0
+        night_date = ""
+        night_prod = "台指期夜盤"
+
+    is_prior_night = (night_date <= date_str) if night_date else bool(futures.get("txNightIsPriorSession", False))
+
     tsm = next((g for g in global_markets if g.get("symbol") == "TSM"), None)
-    if night_pct != 0.0:
-        score += max(-15.0, min(15.0, night_pct * 12.0))
+    if (has_tx_night or has_tmf_night) and not is_prior_night:
+        score += max(-15.0, min(15.0, night_pct_val * 12.0))
     elif tsm:
         score += max(-12.0, min(12.0, tsm.get("changePct", 0.0) * 5.0))
 
@@ -1943,26 +1980,21 @@ def build_tomorrow_brief(
 
     day_desc = f"加權{'收漲' if chg_pts >= 0 else '收跌'} {abs(chg_pts):.0f} 點（成交值 {turnover:,.0f} 億元）"
 
-    has_tx_night = bool(futures.get("txNightChange"))
-    night_chg = futures.get("txNightChange") if has_tx_night else (futures.get("tmfNightChange") or 0)
-    night_pct_val = futures.get("txNightChangePct") if has_tx_night else (futures.get("tmfNightChangePct") or 0.0)
-    night_date = (futures.get("txNightDate") if has_tx_night else futures.get("tmfNightDate")) or ""
-    night_prod = "台指期夜盤" if has_tx_night else "微台夜盤"
-
-    if night_chg != 0:
+    if (has_tx_night or has_tmf_night) and not is_prior_night:
         night_mmdd = night_date[5:].replace("-", "/") if len(night_date) >= 10 else ""
-        if night_date and night_date <= date_str:
-            try:
-                nd_dt = datetime.strptime(night_date, "%Y-%m-%d")
-                prev_nd_str = (nd_dt - timedelta(days=1)).strftime("%m/%d")
-                night_label = f"至 {night_mmdd} 05:00 收盤（前一晚 {prev_nd_str} 盤後{night_prod}）" if night_mmdd else f"前一晚{night_prod}"
-            except Exception:
-                night_label = f"至 {night_mmdd} 05:00 收盤（前一晚{night_prod}）" if night_mmdd else f"前一晚{night_prod}"
+        night_label = f"至 {night_mmdd} 05:00 收盤（{mmdd} 盤後{night_prod}）" if night_mmdd else f"盤後{night_prod}"
+        if night_chg > 0:
+            night_desc = f"{night_label}走揚 {night_chg:+d} 點（{night_pct_val:+.2f}%）"
+        elif night_chg < 0:
+            night_desc = f"{night_label}拉回 {night_chg:+d} 點（{night_pct_val:+.2f}%）"
         else:
-            night_label = f"{night_mmdd} 盤後交易時段{night_prod}" if night_mmdd else night_prod
-        night_desc = f"{night_label}{'走揚' if night_chg > 0 else '拉回'} {night_chg:+d} 點（{night_pct_val:+.2f}%）"
+            night_desc = f"{night_label}平盤作收"
     elif tsm and tsm.get("changePct", 0) != 0:
         night_desc = f"台積電 ADR {tsm.get('changePct', 0):+.2f}%"
+    elif has_tx_night or has_tmf_night:
+        night_mmdd = night_date[5:].replace("-", "/") if len(night_date) >= 10 else ""
+        night_label = f"至 {night_mmdd} 05:00 收盤（前一晚盤後{night_prod}）" if night_mmdd else f"前一晚{night_prod}"
+        night_desc = f"{night_label}{'走揚' if night_chg >= 0 else '拉回'} {night_chg:+d} 點（{night_pct_val:+.2f}%）"
     else:
         night_desc = f"期貨{'正價差' if basis >= 0 else '逆價差'} {basis:+.1f} 點"
 
@@ -2156,39 +2188,18 @@ def main():
     db = load_existing_data()
     industry_map = fetch_company_industry_map()
     parsed = parse_twse_mi_index(mi_data, industry_map)
-    enrich_etf_close_prices(ymd, parsed["allClosePrices"])
-    inst = fetch_twse_institutions(ymd, all_close_prices=parsed.get("allClosePrices"))
-    fetch_twse_stock_institutions(ymd, parsed["stocks"], parsed.get("allClosePrices"), inst)
+    inst = fetch_twse_institutions(ymd)
+    fetch_twse_stock_institutions(ymd, parsed["stocks"], inst)
     margin = fetch_latest_available_twse_margin(ymd, db.get("macroSeries", []), db.get("history", {}))
     tpex = fetch_tpex_data(date_str)
     futures, foreign_tx_oi_by_date = fetch_taifex_data(date_str)
-    intraday, global_markets, day_range = fetch_yahoo_market_data()
+    intraday, global_markets, day_range = fetch_yahoo_market_data(date_str)
     if isinstance(day_range, dict):
         if day_range.get("dayLow") is not None:
             parsed["taiex"]["dayLow"] = day_range["dayLow"]
         if day_range.get("dayHigh") is not None:
             parsed["taiex"]["dayHigh"] = day_range["dayHigh"]
         parsed["taiex"]["dayRangeSource"] = day_range.get("source", "")
-
-    all_sec = parsed.get("allSecurities") or {}
-    if all_sec:
-        t86_f, t86_r = _fetch_t86_table(ymd)
-        if t86_r:
-            i_f = next((i for i, f in enumerate(t86_f) if "外陸資買賣超股數" in str(f)), 4)
-            i_fd = next((i for i, f in enumerate(t86_f) if "外資自營商買賣超股數" in str(f)), 7)
-            i_t = next((i for i, f in enumerate(t86_f) if "投信買賣超股數" in str(f)), 10)
-            i_d = next((i for i, f in enumerate(t86_f) if str(f).strip() == "自營商買賣超股數"), 11)
-            for row in t86_r:
-                if not row:
-                    continue
-                sc = str(row[0]).strip()
-                if sc in all_sec:
-                    fm = parse_float(row[i_f]) / 1000.0 if i_f < len(row) else 0.0
-                    fd = parse_float(row[i_fd]) / 1000.0 if i_fd < len(row) else 0.0
-                    all_sec[sc]["foreignNet"] = int(round(fm + fd))
-                    all_sec[sc]["trustNet"] = int(round(parse_float(row[i_t]) / 1000.0)) if i_t < len(row) else 0
-                    all_sec[sc]["dealerNet"] = int(round(parse_float(row[i_d]) / 1000.0)) if i_d < len(row) else 0
-                    all_sec[sc]["totalInstNet"] = all_sec[sc]["foreignNet"] + all_sec[sc]["trustNet"] + all_sec[sc]["dealerNet"]
 
     liquid_stocks = [s for s in parsed["stocks"].values() if s["volumeLots"] >= 800]
     top_gainers = sorted(liquid_stocks, key=lambda x: x["changePct"], reverse=True)[:8]
@@ -2197,12 +2208,6 @@ def main():
     top_foreign_sell = sorted(liquid_stocks, key=lambda x: x["foreignNet"])[:8]
     top_trust_buy = sorted(liquid_stocks, key=lambda x: x["trustNet"], reverse=True)[:8]
     top_trust_sell = sorted(liquid_stocks, key=lambda x: x["trustNet"])[:8]
-
-    liquid_all = [s for s in all_sec.values() if s["volumeLots"] >= 800]
-    top_foreign_buy_all = sorted(liquid_all, key=lambda x: x["foreignNet"], reverse=True)[:8]
-    top_foreign_sell_all = sorted(liquid_all, key=lambda x: x["foreignNet"])[:8]
-    top_trust_buy_all = sorted(liquid_all, key=lambda x: x["trustNet"], reverse=True)[:8]
-    top_trust_sell_all = sorted(liquid_all, key=lambda x: x["trustNet"])[:8]
 
     macro_series = ensure_30d_macro_series(db, date_str, margin, futures, foreign_tx_oi_by_date)
     score, regime, ai_summary, tomorrow_brief = build_tomorrow_brief(
@@ -2255,10 +2260,6 @@ def main():
         "topForeignSell": top_foreign_sell,
         "topTrustBuy": top_trust_buy,
         "topTrustSell": top_trust_sell,
-        "topForeignBuyAll": top_foreign_buy_all,
-        "topForeignSellAll": top_foreign_sell_all,
-        "topTrustBuyAll": top_trust_buy_all,
-        "topTrustSellAll": top_trust_sell_all,
         "stocks": parsed["stocks"],
     }
 

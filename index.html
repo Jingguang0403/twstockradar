@@ -783,7 +783,22 @@
     let modalStockCode = null;
     let foreignMode = 'buy';
     let trustMode = 'buy';
-    let watchlist = JSON.parse(localStorage.getItem('twstockradar_watchlist') || '["2330","2317","3037","4958"]');
+    let watchlist = ['2330', '2317', '3037', '4958'];
+    try {
+      const saved = JSON.parse(localStorage.getItem('twstockradar_watchlist') || 'null');
+      if (Array.isArray(saved)) watchlist = saved.map(c => String(c).trim()).filter(Boolean);
+    } catch (err) {
+      console.warn('Invalid watchlist in localStorage, using defaults:', err);
+    }
+
+    function escapeHtml(val) {
+      return String(val ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
 
     function colorClass(val) {
       if (val > 0) return 'tw-up';
@@ -803,16 +818,24 @@
     }
 
     async function initApp() {
+      let usingSeedFallback = false;
       try {
         const resp = await fetch('./data.json?t=' + Date.now());
         if (!resp.ok) throw new Error('HTTP ' + resp.status);
         DB = await resp.json();
       } catch (err) {
         console.warn('Fallback to embedded seed data:', err);
+        usingSeedFallback = true;
         DB = JSON.parse(document.getElementById('seedDataScript').textContent);
       }
 
-      document.getElementById('updatedAtText').textContent = '最後更新：' + (DB.updatedAt || DB.latestDate);
+      const updatedEl = document.getElementById('updatedAtText');
+      if (usingSeedFallback) {
+        updatedEl.textContent = '⚠️ 無法讀取 data.json（若直接雙擊 HTML 開啟請改用本機伺服器或 GitHub Pages），目前顯示內建範例：' + (DB.updatedAt || DB.latestDate);
+        updatedEl.className = 'text-xs text-amber-300 mt-0.5';
+      } else {
+        updatedEl.textContent = '最後更新：' + (DB.updatedAt || DB.latestDate);
+      }
 
       const dateSelect = document.getElementById('dateSelect');
       dateSelect.innerHTML = '';
@@ -890,7 +913,7 @@
       const envCls = b.score >= 10 ? 'tw-up font-bold' : (b.score <= -10 ? 'tw-down font-bold' : 'text-amber-300 font-bold');
       const scStr = (b.score > 0 ? '+' : '') + b.score;
       document.getElementById('briefLine1').innerHTML =
-        `環境燈：<span class="${envCls}">${b.regime} ${scStr}</span> — ${b.tacticalHint}`;
+        `環境燈：<span class="${envCls}">${escapeHtml(b.regime)} ${scStr}</span> — ${escapeHtml(b.tacticalHint)}`;
 
       document.getElementById('briefLine2').innerHTML =
         `法人動向（${mmdd}）：外資 <span class="${colorClass(inst.foreign)} font-semibold">${fmtSign(inst.foreign, 2)}億</span>、` +
@@ -898,21 +921,25 @@
         `自營商 <span class="${colorClass(inst.dealer)} font-semibold">${fmtSign(inst.dealer, 2)}億</span>，` +
         `合計 <span class="${colorClass(inst.total)} font-bold">${fmtSign(inst.total, 2)}億</span>`;
 
+      const oiAvailable = fut.oiAvailable ?? (fut.foreignTxOI !== 0 || fut.trustTxOI !== 0 || fut.dealerTxOI !== 0);
       const oiNetLabel = (fut.foreignTxOI || 0) < 0 ? '台指期淨空' : '台指期淨多';
       const oiDeltaCls = b.oiGood ? 'tw-up font-semibold' : 'tw-down font-semibold';
-      document.getElementById('briefLine3').innerHTML =
-        `外資期貨（${mmdd}）：${oiNetLabel} <span class="${colorClass(fut.foreignTxOI)} font-semibold">${(fut.foreignTxOI || 0).toLocaleString('en-US')}口</span>，` +
-        `較${b.prevDateShort}<span class="${oiDeltaCls}">${b.oiAction}${Number(b.oiDeltaAbs || 0).toLocaleString('en-US')}口</span>` +
-        `（微台散戶多空比 <span class="${colorClass(fut.retailTmfRatio || 0)} font-semibold">${fmtSign(fut.retailTmfRatio || 0, 1)}%</span>）`;
+      document.getElementById('briefLine3').innerHTML = oiAvailable
+        ? `外資期貨（${mmdd}）：${oiNetLabel} <span class="${colorClass(fut.foreignTxOI)} font-semibold">${(fut.foreignTxOI || 0).toLocaleString('en-US')}口</span>，` +
+          `較${escapeHtml(b.prevDateShort)}<span class="${oiDeltaCls}">${escapeHtml(b.oiAction)}${Number(b.oiDeltaAbs || 0).toLocaleString('en-US')}口</span>` +
+          `（微台散戶多空比 <span class="${colorClass(fut.retailTmfRatio || 0)} font-semibold">${fmtSign(fut.retailTmfRatio || 0, 1)}%</span>）`
+        : `外資期貨（${mmdd}）：期交所尚未公布當日三大法人未平倉統計`;
 
       const m1Act = (mg.marginChangeYi || 0) >= 0 ? '增加' : '減少';
       const m1Cls = (mg.marginChangeYi || 0) >= 0 ? 'tw-up font-semibold' : 'tw-down font-semibold';
-      const m30Act = (b.m30Diff || 0) >= 0 ? '增加' : '減少';
-      const m30Cls = (b.m30Diff || 0) >= 0 ? 'tw-up font-semibold' : 'tw-down font-semibold';
+      const isM30Anomaly = Boolean(b.m30Anomaly || b.m30Status === 'anomaly' || b.m30Diff === null || b.m30Diff === undefined);
+      const m30Html = isM30Anomaly
+        ? `<span class="text-amber-300 font-semibold">${escapeHtml(b.m30DisplayText || '資料異常／無法計算')}</span>`
+        : `<span class="${(b.m30Diff || 0) >= 0 ? 'tw-up font-semibold' : 'tw-down font-semibold'}">${(b.m30Diff || 0) >= 0 ? '增加' : '減少'}${Math.abs(b.m30Diff || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}億</span>`;
       document.getElementById('briefLine4').innerHTML = marginValid
-        ? `融資（${marginDateShort}）：餘額${Number(mg.marginBalanceYi).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}億，` +
+        ? `融資（${escapeHtml(marginDateShort)}）：餘額${Number(mg.marginBalanceYi).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}億，` +
           `單日<span class="${m1Cls}">${m1Act}${Math.abs(mg.marginChangeYi || 0).toFixed(2)}億</span>，` +
-          `近${b.m30Count}個交易日（${b.m30StartShort}→${b.m30EndShort || marginDateShort}）<span class="${m30Cls}">${m30Act}${Math.abs(b.m30Diff || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}億</span>`
+          `近${b.m30Count}個交易日（${escapeHtml(b.m30StartShort)}→${escapeHtml(b.m30EndShort || marginDateShort)}）${m30Html}`
         : '融資資料尚未公布或暫時無法取得';
 
       const topSecs = (day.sectors || []).slice().sort((a, b) => (b.changePct || 0) - (a.changePct || 0)).filter(s => (s.changePct || 0) > 0).slice(0, 2);
@@ -920,18 +947,22 @@
         ? `強勢類股聚焦 ${topSecs.map(s => `${s.name}(${fmtSign(s.changePct, 2)}%)`).join('、')}`
         : '觀察權值電子與金融族群資金輪動';
       document.getElementById('briefLine5').innerHTML =
-        `<span class="text-gray-400">族群與指標股（${mmdd}）：</span>${b.sectorFocus || fallbackSectorText}`;
+        `<span class="text-gray-400">族群與指標股（${mmdd}）：</span>${escapeHtml(b.sectorFocus || fallbackSectorText)}`;
 
       const fallbackAction = (tx.change >= 0 && (br.dec || 0) > (br.adv || 0))
         ? '指數強於個股，明日開高勿急於追價，觀察外資買超指標股續航力與成交量能變化。'
         : '留意明日開盤前 30 分鐘量價結構與期現貨價差方向，順勢操作並嚴設停損。';
       document.getElementById('briefLine6').innerHTML =
-        `<span class="font-bold text-indigo-300">🎯 明日操作觀察重點：</span>${b.actionPlan || fallbackAction}`;
+        `<span class="font-bold text-indigo-300">🎯 明日操作觀察重點：</span>${escapeHtml(b.actionPlan || fallbackAction)}`;
     }
 
     function renderDay(dateStr) {
       currentDay = DB.history[dateStr];
       if (!currentDay) return;
+      const dateSelect = document.getElementById('dateSelect');
+      if (dateSelect && dateSelect.value !== dateStr) {
+        dateSelect.value = dateStr;
+      }
 
       const score = currentDay.score || 0;
       const regimeEl = document.getElementById('regimeLabel');
@@ -979,7 +1010,7 @@
       document.getElementById('tpexDiff').textContent = tpexValid ? `${fmtSign(tpex.change)} (${fmtSign(tpex.changePct)}%)` : '資料暫缺';
       document.getElementById('tpexDiff').className = 'text-xs ' + (tpexValid ? colorClass(tpex.change) : 'text-gray-400');
       document.getElementById('tpexTurnover').textContent = Number(tpex.turnoverYi) > 0
-        ? `成交額 ${Number(tpex.turnoverYi).toFixed(1)} 億元` : '成交額資料暫缺';
+        ? `成交額 ${Number(tpex.turnoverYi).toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} 億元` : '成交額資料暫缺';
       if (tpex.date) document.getElementById('tpexDiff').title = `資料日期 ${tpex.date}`;
 
       if (fut.txClose > 0) {
@@ -1001,9 +1032,10 @@
       document.getElementById('instTotal').textContent = fmtSign(inst.total, 2) + ' 億';
       document.getElementById('instTotal').className = 'text-2xl font-extrabold tabular-nums ' + colorClass(inst.total);
 
-      setInstRow('instForeign', 'barForeign', inst.foreign);
-      setInstRow('instTrust', 'barTrust', inst.trust);
-      setInstRow('instDealer', 'barDealer', inst.dealer);
+      const maxInstAbs = Math.max(300, Math.abs(inst.foreign || 0), Math.abs(inst.trust || 0), Math.abs(inst.dealer || 0));
+      setInstRow('instForeign', 'barForeign', inst.foreign, maxInstAbs);
+      setInstRow('instTrust', 'barTrust', inst.trust, maxInstAbs);
+      setInstRow('instDealer', 'barDealer', inst.dealer, maxInstAbs);
       const dSelf = inst.dealerSelf ?? 0;
       const dHedge = inst.dealerHedge ?? 0;
       document.getElementById('instDealerSub').innerHTML =
@@ -1029,14 +1061,15 @@
         ? `${fmtIntSign(mg.shortChangeLots)} 張` : '-- 張';
       document.getElementById('shortChange').className = 'font-bold tabular-nums ' + (marginValid && Number(mg.shortBalanceLots) > 0 ? colorClass(mg.shortChangeLots) : 'text-gray-400');
 
-      document.getElementById('foreignTxOI').textContent = `${fut.foreignTxOI.toLocaleString('en-US')} 口`;
-      document.getElementById('foreignTxOI').className = 'text-2xl font-extrabold tabular-nums ' + colorClass(fut.foreignTxOI);
-      document.getElementById('foreignTxDiff').textContent = `${fmtIntSign(fut.foreignTxDiff)} 口`;
-      document.getElementById('foreignTxDiff').className = 'text-base font-bold tabular-nums ' + colorClass(fut.foreignTxDiff);
-      document.getElementById('trustTxOI').textContent = `${fut.trustTxOI.toLocaleString('en-US')} 口`;
-      document.getElementById('trustTxOI').className = 'font-semibold ' + colorClass(fut.trustTxOI);
-      document.getElementById('dealerTxOI').textContent = `${fut.dealerTxOI.toLocaleString('en-US')} 口`;
-      document.getElementById('dealerTxOI').className = 'font-semibold ' + colorClass(fut.dealerTxOI);
+      const oiReady = fut.oiAvailable ?? (fut.foreignTxOI !== 0 || fut.trustTxOI !== 0 || fut.dealerTxOI !== 0);
+      document.getElementById('foreignTxOI').textContent = oiReady ? `${Number(fut.foreignTxOI || 0).toLocaleString('en-US')} 口` : '-- 口';
+      document.getElementById('foreignTxOI').className = 'text-2xl font-extrabold tabular-nums ' + (oiReady ? colorClass(fut.foreignTxOI) : 'text-gray-400');
+      document.getElementById('foreignTxDiff').textContent = oiReady ? `${fmtIntSign(fut.foreignTxDiff)} 口` : '-- 口';
+      document.getElementById('foreignTxDiff').className = 'text-base font-bold tabular-nums ' + (oiReady ? colorClass(fut.foreignTxDiff) : 'text-gray-400');
+      document.getElementById('trustTxOI').textContent = oiReady ? `${Number(fut.trustTxOI || 0).toLocaleString('en-US')} 口` : '-- 口';
+      document.getElementById('trustTxOI').className = 'font-semibold ' + (oiReady ? colorClass(fut.trustTxOI) : 'text-gray-400');
+      document.getElementById('dealerTxOI').textContent = oiReady ? `${Number(fut.dealerTxOI || 0).toLocaleString('en-US')} 口` : '-- 口';
+      document.getElementById('dealerTxOI').className = 'font-semibold ' + (oiReady ? colorClass(fut.dealerTxOI) : 'text-gray-400');
 
       const mtxR = fut.retailMtxRatio ?? 0;
       const tmfR = fut.retailTmfRatio ?? 0;
@@ -1110,14 +1143,22 @@
       renderForeignAndTrustRanks();
     });
 
-    function setInstRow(valId, barId, val) {
+    function setInstRow(valId, barId, val, maxScale = 300) {
       const el = document.getElementById(valId);
       const bar = document.getElementById(barId);
       el.textContent = fmtSign(val, 2) + ' 億';
       el.className = 'font-bold tabular-nums ' + colorClass(val);
       bar.className = 'h-full transition-all ' + (val >= 0 ? 'bg-red-500' : 'bg-emerald-500');
-      const w = Math.min(100, Math.max(8, Math.abs(val) / 3.0));
+      const w = Math.min(100, Math.max(8, (Math.abs(val) / (maxScale || 300)) * 100));
       bar.style.width = w + '%';
+    }
+
+    function timeToMinutes(hhmm) {
+      const parts = String(hhmm || '').split(':');
+      if (parts.length < 2) return null;
+      const h = Number(parts[0]);
+      const m = Number(parts[1]);
+      return (Number.isFinite(h) && Number.isFinite(m)) ? (h * 60 + m) : null;
     }
 
     function renderIntradayChart(points, isUp, prevClose) {
@@ -1142,10 +1183,20 @@
       const span = (maxP - minP) || 1;
       const strokeColor = isUp ? '#EF4444' : '#10B981';
 
+      const toX = (p, idx) => {
+        const mins = timeToMinutes(p.time);
+        if (mins !== null && mins >= 530 && mins <= 820) {
+          const ratio = Math.max(0, Math.min(1, (mins - 540) / 270));
+          return ratio * 580 + 10;
+        }
+        return points.length > 1 ? (idx / (points.length - 1)) * 580 + 10 : 300;
+      };
+
       if (points.length === 1) {
+        const x0 = toX(points[0], 0).toFixed(1);
         svg.innerHTML = `
           <line x1="10" y1="75" x2="590" y2="75" stroke="${strokeColor}" stroke-width="2.2" stroke-dasharray="4 4" />
-          <circle cx="300" cy="75" r="4" fill="${strokeColor}" />
+          <circle cx="${x0}" cy="75" r="4" fill="${strokeColor}" />
         `;
         return;
       }
@@ -1168,12 +1219,14 @@
       }
 
       const coords = points.map((p, idx) => {
-        const x = (idx / (points.length - 1)) * 580 + 10;
+        const x = toX(p, idx);
         const y = toY(p.price);
         return `${x.toFixed(1)},${y.toFixed(1)}`;
       });
 
-      const areaCoords = `10,142 ${coords.join(' ')} 590,142`;
+      const firstX = toX(points[0], 0).toFixed(1);
+      const lastX = toX(points[points.length - 1], points.length - 1).toFixed(1);
+      const areaCoords = `${firstX},142 ${coords.join(' ')} ${lastX},142`;
       svg.innerHTML = `
         <defs>
           <linearGradient id="taiexGrad" x1="0" y1="0" x2="0" y2="1">
@@ -1201,7 +1254,7 @@
         const btn = document.createElement('button');
         btn.className = `p-2.5 rounded-lg border text-left transition hover:brightness-125 ${bg} ${selectedSector === sec.name ? 'ring-2 ring-indigo-400' : ''}`;
         btn.innerHTML = `
-          <div class="text-xs font-bold text-white truncate">${sec.name}</div>
+          <div class="text-xs font-bold text-white truncate">${escapeHtml(sec.name)}</div>
           <div class="text-xs font-extrabold tabular-nums mt-1 ${colorClass(pct)}">${fmtSign(pct, 2)}%</div>
           <div class="text-[10px] text-gray-400 tabular-nums mt-0.5">個股比重 ${sec.sharePct.toFixed(1)}%</div>
         `;
@@ -1235,7 +1288,7 @@
         card.className = 'p-2.5 rounded-lg bg-[#0B0F19] hover:bg-white/5 border border-white/10 text-left flex items-center justify-between transition';
         card.innerHTML = `
           <div>
-            <div class="text-xs font-bold text-white">${st.name} <span class="text-gray-500 font-normal">${st.code}</span></div>
+            <div class="text-xs font-bold text-white">${escapeHtml(st.name)} <span class="text-gray-500 font-normal">${escapeHtml(st.code)}</span></div>
             <div class="text-[11px] text-gray-400 mt-0.5 tabular-nums">法人 ${fmtIntSign(st.totalInstNet)} 張</div>
           </div>
           <div class="text-right tabular-nums">
@@ -1267,7 +1320,7 @@
         row.className = 'w-full flex items-center justify-between px-2 py-1.5 rounded hover:bg-white/5 transition text-left';
         let rightHtml = '';
         if (mode === 'pct') {
-          rightHtml = `<span class="font-bold tabular-nums ${colorClass(st.changePct)}">${st.close.toFixed(1)} (${fmtSign(st.changePct, 2)}%)</span>`;
+          rightHtml = `<span class="font-bold tabular-nums ${colorClass(st.changePct)}">${st.close.toFixed(2)} (${fmtSign(st.changePct, 2)}%)</span>`;
         } else if (mode === 'foreign') {
           rightHtml = `<span class="font-bold tabular-nums ${colorClass(st.foreignNet)}">${fmtIntSign(st.foreignNet)} 張</span>`;
         } else {
@@ -1276,8 +1329,8 @@
         row.innerHTML = `
           <div class="flex items-center gap-2 min-w-0">
             <span class="text-[11px] text-gray-500 w-4 tabular-nums">${idx + 1}</span>
-            <span class="font-medium text-gray-100 truncate">${st.name}</span>
-            <span class="text-[11px] text-gray-500 tabular-nums">${st.code}</span>
+            <span class="font-medium text-gray-100 truncate">${escapeHtml(st.name)}</span>
+            <span class="text-[11px] text-gray-500 tabular-nums">${escapeHtml(st.code)}</span>
           </div>
           ${rightHtml}
         `;
@@ -1304,8 +1357,8 @@
         row.className = 'py-2.5 flex items-center justify-between gap-2';
         row.innerHTML = `
           <div class="min-w-0 flex-1">
-            <div class="text-xs sm:text-sm font-semibold text-gray-100">${m.name} <span class="text-[11px] text-gray-500 font-normal">${m.category}</span></div>
-            <div class="text-[11px] text-gray-500">${m.symbol}</div>
+            <div class="text-xs sm:text-sm font-semibold text-gray-100">${escapeHtml(m.name)} <span class="text-[11px] text-gray-500 font-normal">${escapeHtml(m.category)}</span></div>
+            <div class="text-[11px] text-gray-500">${escapeHtml(m.symbol)}</div>
           </div>
           <div class="hidden sm:block">${sparkSvg}</div>
           <div class="text-right tabular-nums">
@@ -1326,15 +1379,27 @@
         return;
       }
       const matches = Object.values(currentDay.stocks || {})
-        .filter(s => s.code.includes(q) || s.name.toLowerCase().includes(q))
+        .filter(s => s.code.toLowerCase().includes(q) || s.name.toLowerCase().includes(q))
+        .sort((a, b) => {
+          const rank = (s) => {
+            const c = s.code.toLowerCase();
+            const n = s.name.toLowerCase();
+            if (c === q) return 0;
+            if (c.startsWith(q)) return 1;
+            if (n.startsWith(q)) return 2;
+            return 3;
+          };
+          const diff = rank(a) - rank(b);
+          return diff !== 0 ? diff : (b.turnoverYi || 0) - (a.turnoverYi || 0);
+        })
         .slice(0, 12);
 
       if (!matches.length) {
         searchDropdown.innerHTML = '<div class="p-3 text-xs text-gray-500">找不到符合的上市個股</div>';
       } else {
         searchDropdown.innerHTML = matches.map(s => `
-          <button data-code="${s.code}" class="w-full px-3 py-2 text-left hover:bg-white/10 flex items-center justify-between text-xs border-b border-white/5 last:border-none">
-            <span><strong class="text-white">${s.name}</strong> <span class="text-gray-400">${s.code}</span></span>
+          <button data-code="${escapeHtml(s.code)}" class="w-full px-3 py-2 text-left hover:bg-white/10 flex items-center justify-between text-xs border-b border-white/5 last:border-none">
+            <span><strong class="text-white">${escapeHtml(s.name)}</strong> <span class="text-gray-400">${escapeHtml(s.code)}</span></span>
             <span class="tabular-nums ${colorClass(s.changePct)}">${s.close.toFixed(2)} (${fmtSign(s.changePct, 2)}%)</span>
           </button>
         `).join('');
@@ -1384,16 +1449,17 @@
       const maxAbs = Math.max(100, ...series.map(x => Math.abs(x.val)));
       chartBox.innerHTML = series.map(pt => {
         const hPct = Math.max(6, Math.round((Math.abs(pt.val) / maxAbs) * 42));
-        const isPos = pt.val >= 0;
+        const isPos = pt.val > 0;
+        const isNeg = pt.val < 0;
         return `
           <div class="flex flex-col items-center flex-1 h-full justify-between min-w-0">
             <div class="flex-1 w-full flex flex-col justify-end items-center border-b border-white/10">
-              ${isPos ? `<span class="text-[10px] tabular-nums tw-up mb-0.5 leading-none">${fmtIntSign(pt.val)}</span><div class="w-full max-w-[24px] rounded-t bg-red-500" style="height:${hPct}%"></div>` : ''}
+              ${isPos ? `<span class="text-[10px] tabular-nums tw-up mb-0.5 leading-none">${fmtIntSign(pt.val)}</span><div class="w-full max-w-[24px] rounded-t bg-red-500" style="height:${hPct}%"></div>` : (pt.val === 0 ? `<span class="text-[10px] tabular-nums tw-flat mb-0.5 leading-none">0</span>` : '')}
             </div>
             <div class="flex-1 w-full flex flex-col justify-start items-center">
-              ${!isPos ? `<div class="w-full max-w-[24px] rounded-b bg-emerald-500" style="height:${hPct}%"></div><span class="text-[10px] tabular-nums tw-down mt-0.5 leading-none">${fmtIntSign(pt.val)}</span>` : ''}
+              ${isNeg ? `<div class="w-full max-w-[24px] rounded-b bg-emerald-500" style="height:${hPct}%"></div><span class="text-[10px] tabular-nums tw-down mt-0.5 leading-none">${fmtIntSign(pt.val)}</span>` : ''}
             </div>
-            <span class="text-[10px] text-gray-500 mt-1 tabular-nums">${pt.date}</span>
+            <span class="text-[10px] text-gray-500 mt-1 tabular-nums">${escapeHtml(pt.date)}</span>
           </div>
         `;
       }).join('');
@@ -1476,14 +1542,14 @@
         if (!st) {
           item.innerHTML = `
             <div>
-              <div class="text-xs font-bold text-gray-300">${code} <span class="text-[11px] text-gray-500 font-normal">當日無資料 / 未達收錄門檻</span></div>
+              <div class="text-xs font-bold text-gray-300">${escapeHtml(code)} <span class="text-[11px] text-gray-500 font-normal">當日無資料 / 未達收錄門檻</span></div>
             </div>
-            <button data-remove="${code}" class="text-xs text-gray-500 hover:text-red-400">移除</button>
+            <button data-remove="${escapeHtml(code)}" class="text-xs text-gray-500 hover:text-red-400">移除</button>
           `;
         } else {
           item.innerHTML = `
-            <div data-open="${code}" class="cursor-pointer flex-1">
-              <div class="text-xs font-bold text-white">${st.name} <span class="text-gray-500 font-normal">${st.code}</span></div>
+            <div data-open="${escapeHtml(code)}" class="cursor-pointer flex-1">
+              <div class="text-xs font-bold text-white">${escapeHtml(st.name)} <span class="text-gray-500 font-normal">${escapeHtml(st.code)}</span></div>
               <div class="text-[11px] text-gray-400 mt-0.5 tabular-nums">
                 外資 ${fmtIntSign(st.foreignNet)} / 投信 ${fmtIntSign(st.trustNet)} 張
               </div>
@@ -1493,7 +1559,7 @@
                 <div class="text-xs font-bold">${st.close.toFixed(2)}</div>
                 <div class="text-[11px] ${colorClass(st.changePct)}">${fmtSign(st.changePct, 2)}%</div>
               </div>
-              <button data-remove="${code}" class="text-xs text-gray-500 hover:text-red-400">移除</button>
+              <button data-remove="${escapeHtml(code)}" class="text-xs text-gray-500 hover:text-red-400">移除</button>
             </div>
           `;
           item.querySelector('[data-open]')?.addEventListener('click', () => {
