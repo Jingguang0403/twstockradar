@@ -1530,6 +1530,21 @@ def fetch_taifex_data(date_str):
     return fut_res, foreign_tx_oi_by_date
 
 
+def _ensure_close_point(pts, expected_close):
+    """若收盤後分時最後一點早於 13:30，補上證交所官方收盤點避免尾盤落差"""
+    if not isinstance(pts, list) or not pts or expected_close <= 0:
+        return pts
+    if pts[-1].get("time", "") < "13:30":
+        last_px = parse_float(pts[-1].get("price"))
+        if last_px > 0 and abs(last_px - expected_close) / expected_close <= 0.02:
+            pts.append({
+                "time": "13:30",
+                "price": round(float(expected_close), 2),
+                "vol": 0,
+            })
+    return pts
+
+
 def _is_intraday_valid(pts, expected_close, is_current_day=False):
     if not isinstance(pts, list) or not pts:
         return False
@@ -1870,6 +1885,7 @@ def _generate_gemini_daily_notes(date_str, context_payload):
         f"你是專業台股籌碼與衍生性商品分析師。請根據以下 {date_str} 的官方盤後數據，"
         "撰寫給投資人的「明日注意事項」，必須緊扣今日實際數字、類股與指標股，不可寫空泛套話。"
         "注意區分「小台散戶多空比(MTX)」與「微台散戶多空比(TMF)」，切勿張冠李戴；"
+        "引用散戶多空比與 Put/Call Ratio (PCR) 時務必帶上「%」單位（請參考 retailSummary 與 pcrSummary）；"
         "三大法人買賣超方向請嚴格以 instSummary 為準（負數為賣超、正數為買超），切勿將賣超寫成買超；"
         "外資期貨淨口數變化請以 oiSummary 為準。"
         "請只輸出一個合法的 JSON 物件（不要加 markdown 標記），包含 3 個欄位："
@@ -2092,6 +2108,9 @@ def build_tomorrow_brief(
         f"{_fmt_bs('自營商', inst['dealer'])}，{_fmt_bs('三大法人合計', inst['total'])}"
     )
 
+    pcr_val = futures.get("pcrRatio")
+    pcr_summary_text = f"選擇權 Put/Call Ratio {float(pcr_val):.2f}%" if pcr_val is not None else "選擇權 Put/Call Ratio 暫缺"
+
     ai_notes = _generate_gemini_daily_notes(
         date_str,
         {
@@ -2102,9 +2121,11 @@ def build_tomorrow_brief(
                 "foreignTxDiff": oi_delta,
                 "oiSummary": f"較 {prev_date_short} {oi_action} {oi_abs:,d} 口（淨口數單日變化 {oi_delta:+d} 口）",
                 "nightSession": night_desc,
-                "retailMtxRatio_小台散戶多空比": retail_mtx,
-                "retailTmfRatio_微台散戶多空比": retail_tmf,
-                "pcrRatio": futures.get("pcrRatio"),
+                "retailMtxRatio_小台散戶多空比": f"{retail_mtx:+.2f}%",
+                "retailTmfRatio_微台散戶多空比": f"{retail_tmf:+.2f}%",
+                "retailSummary": f"小台散戶多空比 {retail_mtx:+.2f}%、微台散戶多空比 {retail_tmf:+.2f}%",
+                "pcrRatio": f"{float(pcr_val):.2f}%" if pcr_val is not None else None,
+                "pcrSummary": pcr_summary_text,
             },
             "breadth": breadth,
             "dataProvenance": {
@@ -2232,21 +2253,21 @@ def main():
     margin = fetch_latest_available_twse_margin(ymd, db.get("macroSeries", []), db.get("history", {}))
     tpex = fetch_tpex_data(date_str)
     prev_day_rec = (db.get("history") or {}).get(date_str) or {}
-    if (
+    prev_tpex = prev_day_rec.get("tpex") or {}
+    same_tpex_date = prev_tpex.get("date") == (tpex.get("date") or date_str)
+    if same_tpex_date and (
         tpex.get("instTotal", 0.0) == 0.0
         and tpex.get("foreign", 0.0) == 0.0
         and tpex.get("trust", 0.0) == 0.0
     ):
-        prev_tpex = prev_day_rec.get("tpex") or {}
-        if prev_tpex.get("date") == (tpex.get("date") or date_str) and (
-            prev_tpex.get("instTotal", 0.0) != 0.0 or prev_tpex.get("foreign", 0.0) != 0.0
-        ):
+        if prev_tpex.get("instTotal", 0.0) != 0.0 or prev_tpex.get("foreign", 0.0) != 0.0:
             for k in ("foreign", "trust", "dealer", "instTotal"):
                 tpex[k] = prev_tpex.get(k, 0.0)
             tpex["instAvailable"] = True
-            if tpex.get("turnoverYi", 0.0) == 0.0 and prev_tpex.get("turnoverYi", 0.0) > 0:
-                tpex["turnoverYi"] = prev_tpex["turnoverYi"]
             print(f"[INFO] Preserved previously synced TPEx institutional data for {date_str}.")
+    if same_tpex_date and tpex.get("turnoverYi", 0.0) == 0.0 and prev_tpex.get("turnoverYi", 0.0) > 0:
+        tpex["turnoverYi"] = prev_tpex["turnoverYi"]
+        print(f"[INFO] Preserved previously synced TPEx turnover for {date_str}: {tpex['turnoverYi']} Yi.")
 
     has_t86_net = any(
         s["foreignNet"] != 0 or s["trustNet"] != 0 or s["dealerNet"] != 0
@@ -2269,6 +2290,7 @@ def main():
 
     futures, foreign_tx_oi_by_date = fetch_taifex_data(date_str)
     intraday, global_markets, day_range, intraday_by_date, day_range_by_date = fetch_yahoo_market_data(date_str)
+    _ensure_close_point(intraday, parse_float(parsed["taiex"].get("close")))
     if isinstance(day_range, dict):
         if day_range.get("dayLow") is not None:
             parsed["taiex"]["dayLow"] = day_range["dayLow"]
@@ -2350,6 +2372,7 @@ def main():
         expected_close = parse_float(hist_taiex.get("close"))
         existing_pts = hist_day.get("intraday") or []
         if _is_intraday_valid(existing_pts, expected_close, is_current_day=False):
+            _ensure_close_point(existing_pts, expected_close)
             continue
         cand_pts = intraday_by_date.get(hist_d) or []
         if not cand_pts:
@@ -2361,6 +2384,7 @@ def main():
             and abs(cand_pts[-1]["price"] - expected_close) / expected_close <= 0.015
         )
         if cand_valid or cand_better:
+            _ensure_close_point(cand_pts, expected_close)
             hist_day["intraday"] = cand_pts
             cand_rng = day_range_by_date.get(hist_d) or {}
             if cand_rng.get("dayLow") is not None:

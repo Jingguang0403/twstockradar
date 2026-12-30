@@ -8,10 +8,15 @@
   <meta property="og:type" content="website" />
   <meta property="og:title" content="台股雷達 TWStockRadar｜台股籌碼儀表板" />
   <meta property="og:description" content="每日更新台股行情、三大法人、融資融券與期貨籌碼，快速掌握大盤與個股動態。" />
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
   <meta property="og:url" content="https://jingguang0403.github.io/twstockradar/" />
-  <meta name="twitter:card" content="summary" />
+  <meta property="og:image" content="https://jingguang0403.github.io/twstockradar/og-image.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="台股雷達 TWStockRadar｜台股籌碼儀表板" />
   <meta name="twitter:description" content="每日更新台股行情、三大法人、融資融券與期貨籌碼，快速掌握大盤與個股動態。" />
+  <meta name="twitter:image" content="https://jingguang0403.github.io/twstockradar/og-image.png" />
   <script src="https://cdn.tailwindcss.com"></script>
   <style>
     :root {
@@ -135,10 +140,22 @@
           </div>
         </div>
 
-        <div class="relative w-full h-44 bg-[#0B0F19]/60 rounded-lg border border-white/5 p-2">
-          <div id="taiexRangeHigh" class="absolute top-2 left-3 text-[10px] text-gray-400 tabular-nums pointer-events-none"></div>
-          <div id="taiexRangeLow" class="absolute bottom-2 left-3 text-[10px] text-gray-400 tabular-nums pointer-events-none"></div>
-          <svg id="taiexSvg" class="w-full h-full overflow-visible" viewBox="0 0 600 150" preserveAspectRatio="none"></svg>
+        <div class="bg-[#0B0F19]/60 rounded-lg border border-white/5 p-2">
+          <div id="taiexChartWrap" class="relative w-full h-40 cursor-crosshair select-none touch-none">
+            <div id="taiexRangeHigh" class="absolute top-0.5 left-1.5 text-[10px] text-gray-400 tabular-nums pointer-events-none z-10"></div>
+            <div id="taiexRangeLow" class="absolute bottom-0.5 left-1.5 text-[10px] text-gray-400 tabular-nums pointer-events-none z-10"></div>
+            <svg id="taiexSvg" class="w-full h-full overflow-visible" viewBox="0 0 600 150" preserveAspectRatio="none"></svg>
+            <div id="taiexCrosshair" class="hidden absolute top-0 bottom-0 w-px bg-white/35 pointer-events-none z-10"></div>
+            <div id="taiexHoverDot" class="hidden absolute w-2.5 h-2.5 rounded-full border-2 border-white -translate-x-1/2 -translate-y-1/2 pointer-events-none z-20 shadow"></div>
+            <div id="taiexTooltip" class="hidden absolute top-1 bg-[#111827]/95 border border-white/15 rounded-md px-2 py-1 text-[11px] text-gray-100 tabular-nums shadow-lg pointer-events-none z-30 whitespace-nowrap"></div>
+          </div>
+          <div id="taiexTimeAxis" class="relative h-4 mt-1 mx-[1.67%] text-[10px] text-gray-500 tabular-nums select-none pointer-events-none">
+            <span class="absolute left-0">09:00</span>
+            <span class="absolute -translate-x-1/2" style="left: 22.22%;">10:00</span>
+            <span class="absolute -translate-x-1/2" style="left: 44.44%;">11:00</span>
+            <span class="absolute -translate-x-1/2" style="left: 66.67%;">12:00</span>
+            <span class="absolute right-0">13:30</span>
+          </div>
         </div>
       </div>
 
@@ -151,8 +168,12 @@
           <div class="divide-y divide-white/10">
             <div class="py-2.5 flex items-center justify-between">
               <div>
-                <div class="text-sm font-semibold text-white">台指期近月 (TX)</div>
-                <div id="txContractSub" class="text-[11px] text-gray-400">TAIFEX 一般交易時段收盤</div>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="text-sm font-semibold text-white">台指期近月 (TX)</span>
+                  <span id="txSettlementBadge" class="hidden text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-400/30 leading-none">結算日</span>
+                  <span id="txRollBadge" class="hidden text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-400/30 leading-none"></span>
+                </div>
+                <div id="txContractSub" class="text-[11px] text-gray-400 mt-0.5">TAIFEX 一般交易時段收盤</div>
               </div>
               <div class="text-right tabular-nums">
                 <div id="txClose" class="text-base font-bold">--</div>
@@ -272,6 +293,15 @@
             <span class="text-gray-300">融券單日增減</span>
             <span id="shortChange" class="font-bold tabular-nums">-- 張</span>
           </div>
+          <div class="bg-[#0B0F19]/80 rounded-lg p-2.5 border border-white/5">
+            <div class="flex items-center justify-between text-[10px] text-gray-400 mb-1 tabular-nums">
+              <span id="marginTrendTitle">近 35 日融資餘額趨勢</span>
+              <span id="marginTrendRange">--</span>
+            </div>
+            <div class="relative h-12">
+              <svg id="marginTrendSvg" class="w-full h-full overflow-visible" viewBox="0 0 300 48" preserveAspectRatio="none"></svg>
+            </div>
+          </div>
           <div class="bg-[#0B0F19]/80 rounded-lg p-2.5 border border-white/5 text-[11px] text-gray-400 leading-relaxed">
             資增價漲代表散戶追價意願回溫；若外資大買同時融資減少，則為標準「籌碼沉澱」多頭結構。
           </div>
@@ -310,6 +340,15 @@
           <div class="pt-2 border-t border-white/10 flex justify-between items-center">
             <span class="text-gray-300 font-medium">選擇權 Put/Call Ratio</span>
             <span id="pcrRatio" class="text-sm font-bold text-indigo-300">--%</span>
+          </div>
+          <div class="bg-[#0B0F19]/80 rounded-lg p-2.5 border border-white/5 mt-2">
+            <div class="flex items-center justify-between text-[10px] text-gray-400 mb-1 tabular-nums">
+              <span id="oiTrendTitle">近 35 日外資期貨淨口數</span>
+              <span id="oiTrendRange">--</span>
+            </div>
+            <div class="relative h-12">
+              <svg id="oiTrendSvg" class="w-full h-full overflow-visible" viewBox="0 0 300 48" preserveAspectRatio="none"></svg>
+            </div>
           </div>
         </div>
       </div>
@@ -1044,10 +1083,22 @@
       document.getElementById('taiexTurnover').textContent = `${tx.turnoverYi.toLocaleString('en-US', { minimumFractionDigits: 1 })} 億元`;
 
       const prevClose = Math.round((tx.close - tx.change) * 100) / 100;
-      renderIntradayChart(currentDay.intraday || [], tx.change >= 0, prevClose);
+      renderIntradayChart(currentDay.intraday || [], tx.change >= 0, prevClose, tx.dayLow, tx.dayHigh);
 
       const fut = currentDay.futures;
       const tpex = currentDay.tpex;
+      const setlBadge = document.getElementById('txSettlementBadge');
+      if (setlBadge) setlBadge.classList.toggle('hidden', !fut.isSettlementDay);
+      const rollBadge = document.getElementById('txRollBadge');
+      if (rollBadge) {
+        const isRolled = Boolean(fut.txNightContractMonth && fut.txContractMonth && fut.txNightContractMonth !== fut.txContractMonth);
+        if (isRolled) {
+          rollBadge.textContent = `夜盤 ${fut.txNightContractMonth}`;
+          rollBadge.classList.remove('hidden');
+        } else {
+          rollBadge.classList.add('hidden');
+        }
+      }
       const txSubEl = document.getElementById('txContractSub');
       if (txSubEl) {
         let subText = fut.txContractMonth
@@ -1055,7 +1106,8 @@
           : 'TAIFEX 一般交易時段收盤';
         if (fut.txNightClose > 0) {
           const nd = fut.txNightDate ? ` ${fut.txNightDate.slice(5).replace('-', '/')}` : '';
-          subText += ` ｜ ${nd} 05:00收夜盤 ${fut.txNightClose.toLocaleString('en-US')} (${fmtIntSign(fut.txNightChange)})`;
+          const nm = (fut.txNightContractMonth && fut.txNightContractMonth !== fut.txContractMonth) ? ` (${fut.txNightContractMonth})` : '';
+          subText += ` ｜ ${nd} 05:00收夜盤${nm} ${fut.txNightClose.toLocaleString('en-US')} (${fmtIntSign(fut.txNightChange)})`;
         }
         txSubEl.textContent = subText;
       }
@@ -1143,6 +1195,7 @@
       document.getElementById('pcrRatio').textContent = `${fut.pcrRatio.toFixed(1)}%`;
 
       renderTomorrowBrief(currentDay);
+      renderMacroTrends(DB.macroSeries || [], currentDay.date);
 
       renderSectors(currentDay.sectors || []);
       if (selectedSector) {
@@ -1231,19 +1284,113 @@
       return (Number.isFinite(h) && Number.isFinite(m)) ? (h * 60 + m) : null;
     }
 
-    function renderIntradayChart(points, isUp, prevClose) {
+    let intradayChartState = null;
+
+    function renderMacroTrends(macroSeries, currentDate) {
+      const mSvg = document.getElementById('marginTrendSvg');
+      const mTitle = document.getElementById('marginTrendTitle');
+      const mRange = document.getElementById('marginTrendRange');
+      const oSvg = document.getElementById('oiTrendSvg');
+      const oTitle = document.getElementById('oiTrendTitle');
+      const oRange = document.getElementById('oiTrendRange');
+      if (!mSvg || !oSvg) return;
+
+      const filtered = (macroSeries || []).filter(r => !currentDate || r.date <= currentDate);
+
+      // 1. Margin balance trend
+      const mPts = filtered.filter(r => Number(r.marginBalanceYi) > 0);
+      if (mPts.length >= 2) {
+        const vals = mPts.map(r => Number(r.marginBalanceYi));
+        const minV = Math.min(...vals);
+        const maxV = Math.max(...vals);
+        const span = (maxV - minV) || 1;
+        const coords = vals.map((v, i) => {
+          const x = (i / (vals.length - 1)) * 292 + 4;
+          const y = 42 - ((v - minV) / span) * 34;
+          return `${x.toFixed(1)},${y.toFixed(1)}`;
+        });
+        const isUp = vals[vals.length - 1] >= vals[0];
+        const col = isUp ? '#EF4444' : '#10B981';
+        const area = `4,46 ${coords.join(' ')} 296,46`;
+        mSvg.innerHTML = `
+          <defs>
+            <linearGradient id="mgGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="${col}" stop-opacity="0.28" />
+              <stop offset="100%" stop-color="${col}" stop-opacity="0" />
+            </linearGradient>
+          </defs>
+          <polygon points="${area}" fill="url(#mgGrad)" />
+          <polyline fill="none" stroke="${col}" stroke-width="1.8" points="${coords.join(' ')}" />
+        `;
+        if (mTitle) mTitle.textContent = `近 ${mPts.length} 日融資餘額趨勢（${fmtMmDd(mPts[0].date)}→${fmtMmDd(mPts[mPts.length - 1].date)}）`;
+        if (mRange) mRange.textContent = `${minV.toFixed(0)}–${maxV.toFixed(0)} 億`;
+      } else {
+        mSvg.innerHTML = '<text x="150" y="28" text-anchor="middle" fill="#6B7280" font-size="10">累積資料中</text>';
+        if (mRange) mRange.textContent = '--';
+      }
+
+      // 2. Foreign TX OI trend
+      const oPts = filtered.filter(r => r.foreignTxOI !== undefined && r.foreignTxOI !== null && Number(r.foreignTxOI) !== 0);
+      if (oPts.length >= 2) {
+        const vals = oPts.map(r => Number(r.foreignTxOI));
+        const minV = Math.min(...vals);
+        const maxV = Math.max(...vals);
+        const span = (maxV - minV) || 1;
+        const coords = vals.map((v, i) => {
+          const x = (i / (vals.length - 1)) * 292 + 4;
+          const y = 42 - ((v - minV) / span) * 34;
+          return `${x.toFixed(1)},${y.toFixed(1)}`;
+        });
+        const isPosEnd = vals[vals.length - 1] >= 0;
+        const col = isPosEnd ? '#EF4444' : '#10B981';
+        const area = `4,46 ${coords.join(' ')} 296,46`;
+        const zeroLine = (minV < 0 && maxV > 0)
+          ? `<line x1="4" y1="${(42 - ((0 - minV) / span) * 34).toFixed(1)}" x2="296" y2="${(42 - ((0 - minV) / span) * 34).toFixed(1)}" stroke="#64748B" stroke-width="0.8" stroke-dasharray="3 3" />`
+          : '';
+        oSvg.innerHTML = `
+          <defs>
+            <linearGradient id="oiGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="${col}" stop-opacity="0.28" />
+              <stop offset="100%" stop-color="${col}" stop-opacity="0" />
+            </linearGradient>
+          </defs>
+          ${zeroLine}
+          <polygon points="${area}" fill="url(#oiGrad)" />
+          <polyline fill="none" stroke="${col}" stroke-width="1.8" points="${coords.join(' ')}" />
+        `;
+        if (oTitle) oTitle.textContent = `近 ${oPts.length} 日外資台指期淨口數（${fmtMmDd(oPts[0].date)}→${fmtMmDd(oPts[oPts.length - 1].date)}）`;
+        if (oRange) oRange.textContent = `${Math.round(minV / 1000)}k–${Math.round(maxV / 1000)}k`;
+      } else {
+        oSvg.innerHTML = '<text x="150" y="28" text-anchor="middle" fill="#6B7280" font-size="10">累積資料中</text>';
+        if (oRange) oRange.textContent = '--';
+      }
+    }
+
+    function renderIntradayChart(points, isUp, prevClose, dayLow, dayHigh) {
       const svg = document.getElementById('taiexSvg');
       const highEl = document.getElementById('taiexRangeHigh');
       const lowEl = document.getElementById('taiexRangeLow');
+      const crossEl = document.getElementById('taiexCrosshair');
+      const dotEl = document.getElementById('taiexHoverDot');
+      const tipEl = document.getElementById('taiexTooltip');
+      if (crossEl) crossEl.classList.add('hidden');
+      if (dotEl) dotEl.classList.add('hidden');
+      if (tipEl) tipEl.classList.add('hidden');
+
       if (!points.length) {
+        intradayChartState = null;
         if (highEl) highEl.textContent = '';
         if (lowEl) lowEl.textContent = '';
         svg.innerHTML = '<text x="300" y="80" text-anchor="middle" fill="#6B7280" font-size="12">暫無分時走勢資料</text>';
         return;
       }
       const prices = points.map(p => p.price);
-      const rawMinP = Math.min(...prices);
-      const rawMaxP = Math.max(...prices);
+      const ptsMinP = Math.min(...prices);
+      const ptsMaxP = Math.max(...prices);
+      const useDayLow = Number.isFinite(dayLow) && dayLow > 0 && dayLow <= ptsMinP && (ptsMinP - dayLow) / ptsMinP < 0.08;
+      const useDayHigh = Number.isFinite(dayHigh) && dayHigh > 0 && dayHigh >= ptsMaxP && (dayHigh - ptsMaxP) / ptsMaxP < 0.08;
+      const rawMinP = useDayLow ? dayLow : ptsMinP;
+      const rawMaxP = useDayHigh ? dayHigh : ptsMaxP;
       if (highEl) highEl.textContent = `高 ${rawMaxP.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
       if (lowEl) lowEl.textContent = `低 ${rawMinP.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
@@ -1262,7 +1409,10 @@
         return points.length > 1 ? (idx / (points.length - 1)) * 580 + 10 : 300;
       };
 
+      const toY = (val) => 126 - ((val - minP) / span) * 102;
+
       if (points.length === 1) {
+        intradayChartState = null;
         const x0 = toX(points[0], 0).toFixed(1);
         svg.innerHTML = `
           <line x1="10" y1="75" x2="590" y2="75" stroke="${strokeColor}" stroke-width="2.2" stroke-dasharray="4 4" />
@@ -1270,8 +1420,6 @@
         `;
         return;
       }
-
-      const toY = (val) => 126 - ((val - minP) / span) * 102;
 
       let prevCloseSvg = '';
       if (hasPrev) {
@@ -1288,14 +1436,16 @@
         `;
       }
 
-      const coords = points.map((p, idx) => {
-        const x = toX(p, idx);
-        const y = toY(p.price);
-        return `${x.toFixed(1)},${y.toFixed(1)}`;
-      });
+      const mapped = points.map((p, idx) => ({
+        time: p.time,
+        price: p.price,
+        x: toX(p, idx),
+        y: toY(p.price),
+      }));
+      const coords = mapped.map(m => `${m.x.toFixed(1)},${m.y.toFixed(1)}`);
 
-      const firstX = toX(points[0], 0).toFixed(1);
-      const lastX = toX(points[points.length - 1], points.length - 1).toFixed(1);
+      const firstX = mapped[0].x.toFixed(1);
+      const lastX = mapped[mapped.length - 1].x.toFixed(1);
       const areaCoords = `${firstX},142 ${coords.join(' ')} ${lastX},142`;
       svg.innerHTML = `
         <defs>
@@ -1308,7 +1458,66 @@
         ${prevCloseSvg}
         <polyline fill="none" stroke="${strokeColor}" stroke-width="2.2" points="${coords.join(' ')}" />
       `;
+
+      intradayChartState = { mapped, prevClose, hasPrev, strokeColor };
     }
+
+    (function bindIntradayHover() {
+      const wrap = document.getElementById('taiexChartWrap');
+      const crossEl = document.getElementById('taiexCrosshair');
+      const dotEl = document.getElementById('taiexHoverDot');
+      const tipEl = document.getElementById('taiexTooltip');
+      if (!wrap || !crossEl || !dotEl || !tipEl) return;
+
+      const showAt = (clientX) => {
+        if (!intradayChartState || !intradayChartState.mapped.length) return;
+        const rect = wrap.getBoundingClientRect();
+        const relX = Math.max(0, Math.min(rect.width, clientX - rect.left));
+        const svgX = (relX / (rect.width || 1)) * 600;
+        const pts = intradayChartState.mapped;
+        let nearest = pts[0];
+        let bestDist = Math.abs(pts[0].x - svgX);
+        for (let i = 1; i < pts.length; i++) {
+          const d = Math.abs(pts[i].x - svgX);
+          if (d < bestDist) {
+            bestDist = d;
+            nearest = pts[i];
+          }
+        }
+        const leftPct = (nearest.x / 600) * 100;
+        const topPct = (nearest.y / 150) * 100;
+        crossEl.style.left = leftPct.toFixed(2) + '%';
+        crossEl.classList.remove('hidden');
+        dotEl.style.left = leftPct.toFixed(2) + '%';
+        dotEl.style.top = topPct.toFixed(2) + '%';
+        dotEl.style.backgroundColor = intradayChartState.strokeColor;
+        dotEl.classList.remove('hidden');
+
+        let diffHtml = '';
+        if (intradayChartState.hasPrev) {
+          const diff = nearest.price - intradayChartState.prevClose;
+          const pct = (diff / intradayChartState.prevClose) * 100;
+          diffHtml = ` <span class="${colorClass(diff)} font-semibold">${fmtSign(diff, 2)} (${fmtSign(pct, 2)}%)</span>`;
+        }
+        tipEl.innerHTML = `<span class="text-gray-400 mr-1.5">${escapeHtml(nearest.time)}</span><strong class="text-white">${nearest.price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>${diffHtml}`;
+        tipEl.classList.remove('hidden');
+        const tipW = tipEl.offsetWidth || 160;
+        const targetPx = (leftPct / 100) * rect.width;
+        const clampedLeft = Math.max(4, Math.min(rect.width - tipW - 4, targetPx > rect.width * 0.62 ? targetPx - tipW - 10 : targetPx + 10));
+        tipEl.style.left = clampedLeft + 'px';
+      };
+
+      const hide = () => {
+        crossEl.classList.add('hidden');
+        dotEl.classList.add('hidden');
+        tipEl.classList.add('hidden');
+      };
+
+      wrap.addEventListener('pointermove', (e) => showAt(e.clientX));
+      wrap.addEventListener('pointerdown', (e) => showAt(e.clientX));
+      wrap.addEventListener('pointerleave', hide);
+      wrap.addEventListener('pointercancel', hide);
+    })();
 
     function renderSectors(sectors) {
       const grid = document.getElementById('sectorGrid');
