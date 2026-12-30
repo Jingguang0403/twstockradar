@@ -93,17 +93,21 @@
   <main class="max-w-[1440px] mx-auto px-4 py-5 space-y-5">
 
     <!-- 1. Bull/Bear Thermometer -->
-    <section id="sec-overview" class="card p-4 sm:p-5">
+    <section id="sec-overview" class="card p-4 sm:p-5 space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-4">
         <div class="flex-1 min-w-[260px]">
-          <div class="flex items-center justify-between gap-2 mb-1">
-            <div class="text-xs text-gray-400">大盤多空溫度計（綜合現貨法人、外資期貨未平倉、漲跌家數與指數動能）</div>
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-1">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-xs text-gray-400">明日風向溫度計（領先指標：夜盤 / 外資期貨 / 散戶反向 / PCR / 現貨結構）</span>
+              <span id="leadSourceBadge" class="text-[10px] px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-400/30">領先指標</span>
+            </div>
             <span id="overviewDataDate" class="text-[11px] text-gray-400 tabular-nums shrink-0 lg:hidden">資料日期 --/--</span>
           </div>
-          <div class="flex items-baseline gap-3">
+          <div class="flex flex-wrap items-baseline gap-3">
             <span id="regimeLabel" class="text-2xl sm:text-3xl font-bold text-red-400">--</span>
             <span id="scoreValue" class="text-2xl sm:text-3xl font-extrabold tabular-nums text-red-400">--</span>
             <span class="text-xs text-gray-400">區間 -100（極空）至 +100（極多）</span>
+            <span id="spotStructureBadge" class="text-[11px] px-2 py-0.5 rounded bg-white/5 border border-white/10 text-gray-300 tabular-nums">今日收盤體質：--</span>
           </div>
         </div>
         <div class="w-full sm:w-96">
@@ -111,15 +115,16 @@
             <span id="overviewDataDateLg" class="text-[11px] text-gray-400 tabular-nums">資料日期 --/--</span>
           </div>
           <div class="flex justify-between text-[11px] text-gray-400 mb-1">
-            <span>-100 空方</span>
-            <span>0 中性</span>
-            <span>+100 多方</span>
+            <span>-100 逆風</span>
+            <span>0 盤整</span>
+            <span>+100 順風</span>
           </div>
           <div class="h-3 rounded-full bg-gradient-to-r from-emerald-500 via-gray-600 to-red-500 relative overflow-hidden">
             <div id="scorePointer" class="absolute top-0 bottom-0 w-1.5 bg-white shadow-[0_0_8px_#fff] transition-all duration-500" style="left: 50%;"></div>
           </div>
         </div>
       </div>
+      <div id="scoreBreakdownRow" class="flex flex-wrap items-center gap-2 pt-2 border-t border-white/5 text-[11px] tabular-nums"></div>
     </section>
 
     <!-- 2. TAIEX Intraday Chart + Futures & OTC -->
@@ -985,10 +990,11 @@
         };
       })();
 
-      const envCls = b.score >= 10 ? 'tw-up font-bold' : (b.score <= -10 ? 'tw-down font-bold' : 'text-amber-300 font-bold');
-      const scStr = (b.score > 0 ? '+' : '') + b.score;
+      const tm = resolveThermometer(day);
+      const envCls = tm.score >= 12 ? 'tw-up font-bold' : (tm.score <= -12 ? 'tw-down font-bold' : 'text-amber-300 font-bold');
+      const scStr = (tm.score > 0 ? '+' : '') + tm.score;
       document.getElementById('briefLine1').innerHTML =
-        `環境燈：<span class="${envCls}">${escapeHtml(b.regime)} ${scStr}</span> — ${escapeHtml(b.tacticalHint)}`;
+        `環境燈：<span class="${envCls}">${escapeHtml(tm.regime)} ${scStr}</span> — ${escapeHtml(b.tacticalHint)}`;
 
       document.getElementById('briefLine2').innerHTML =
         `法人動向（${mmdd}）：外資 <span class="${colorClass(inst.foreign)} font-semibold">${fmtSign(inst.foreign, 2)}億</span>、` +
@@ -1031,6 +1037,114 @@
         `<span class="font-bold text-indigo-300">🎯 明日操作觀察重點：</span>${escapeHtml(b.actionPlan || fallbackAction)}`;
     }
 
+    function resolveThermometer(day) {
+      if (day && Array.isArray(day.scoreBreakdown) && day.scoreBreakdown.length) {
+        return {
+          score: Number(day.score || 0),
+          regime: day.regime || '盤整',
+          spotScore: Number(day.spotScore ?? 0),
+          spotRegime: day.spotRegime || '震盪',
+          leadSource: day.leadSource || 'night',
+          breakdown: day.scoreBreakdown,
+        };
+      }
+      // Fallback: compute the same de-biased leading score for older history entries
+      const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, Number(v || 0)));
+      const tx = day.taiex || {};
+      const inst = day.institutions || {};
+      const fut = day.futures || {};
+      const br = day.breadth || {};
+      const dateStr = day.date || '';
+
+      const hasTxNight = Number(fut.txNightClose || 0) > 0;
+      const hasTmfNight = Number(fut.tmfNightClose || 0) > 0;
+      const nightPct = hasTxNight ? Number(fut.txNightChangePct || 0) : (hasTmfNight ? Number(fut.tmfNightChangePct || 0) : 0);
+      const nightChg = hasTxNight ? Number(fut.txNightChange || 0) : (hasTmfNight ? Number(fut.tmfNightChange || 0) : 0);
+      const nightDate = (hasTxNight ? fut.txNightDate : (hasTmfNight ? fut.tmfNightDate : '')) || '';
+      const isPriorNight = nightDate ? (nightDate <= dateStr) : Boolean(fut.txNightIsPriorSession);
+      const basis = Number(fut.txClose || 0) > 0 ? (Number(fut.txClose) - Number(tx.close || 0)) : 0;
+      const basisPct = Number(tx.close || 0) > 0 ? (basis / Number(tx.close) * 100) : 0;
+
+      let leadScore = 0, leadSource = 'basis', leadLabel = '期現價差', leadDetail = `${fmtSign(basis, 0)} 點`;
+      if ((hasTxNight || hasTmfNight) && !isPriorNight) {
+        leadScore = clamp(nightPct * 22, -40, 40);
+        leadSource = 'night';
+        leadLabel = '盤後夜盤';
+        leadDetail = `${fmtIntSign(nightChg)} 點 (${fmtSign(nightPct, 2)}%)`;
+      } else {
+        const tsm = (DB?.globalMarkets || []).find(g => g.symbol === 'TSM');
+        if (tsm && dateStr === DB?.latestDate) {
+          const tp = Number(tsm.changePct || 0);
+          leadScore = clamp(tp * 8, -28, 28) + clamp(basisPct * 15, -12, 12);
+          leadSource = 'adr';
+          leadLabel = 'ADR/價差';
+          leadDetail = `TSM ${fmtSign(tp, 2)}%`;
+        } else {
+          leadScore = clamp(basisPct * 20, -20, 20);
+        }
+      }
+
+      const oiDiff = Number(fut.foreignTxDiff || 0);
+      const fOi = Number(fut.foreignTxOI || 0);
+      const fDiffSc = clamp(oiDiff / 350, -15, 15);
+      const oiHist = (DB?.macroSeries || [])
+        .filter(m => m.date <= dateStr && Number(m.foreignTxOI || 0) !== 0)
+        .slice(-10)
+        .map(m => Number(m.foreignTxOI));
+      const oiMa10 = oiHist.length ? oiHist.reduce((a, b) => a + b, 0) / oiHist.length : fOi;
+      const fMaSc = clamp((fOi - oiMa10) / 1000, -10, 10);
+      const futScore = fDiffSc + fMaSc;
+
+      const rMtx = Number(fut.retailMtxRatio || 0);
+      const rTmf = Number(fut.retailTmfRatio || 0);
+      const avgRet = (rMtx !== 0 && rTmf !== 0) ? (rMtx * 0.6 + rTmf * 0.4) : (rMtx || rTmf);
+      const retailScore = clamp(-avgRet * 0.25, -10, 10);
+
+      const pcrCurr = Number(fut.pcrRatio || 0);
+      let pcrScore = 0, pcrDetail = `${pcrCurr.toFixed(1)}%`;
+      if (fut.isSettlementDay) {
+        pcrDetail += ' (結算日中立)';
+      } else {
+        const priorDates = Object.keys(DB?.history || {}).filter(d => d < dateStr).sort().slice(-7);
+        const pcrVals = priorDates
+          .map(d => DB.history[d]?.futures)
+          .filter(f => f && !f.isSettlementDay && Number(f.pcrRatio || 0) > 0)
+          .map(f => Number(f.pcrRatio))
+          .slice(-5);
+        const pcrMa5 = pcrVals.length ? pcrVals.reduce((a, b) => a + b, 0) / pcrVals.length : pcrCurr;
+        pcrScore = pcrCurr > 0 ? clamp((pcrCurr - pcrMa5) * 0.35, -8, 8) : 0;
+        pcrDetail = `${pcrCurr.toFixed(1)}% (均 ${pcrMa5.toFixed(1)}%)`;
+      }
+
+      const advR = Number(br.adv || 0) / Math.max(1, Number(br.adv || 0) + Number(br.dec || 0));
+      const flowScore = clamp(Number(inst.total || 0) * 0.03, -10, 10) + (advR - 0.5) * 14;
+
+      const score = Math.round(clamp(leadScore + futScore + retailScore + pcrScore + flowScore, -100, 100));
+      const regime = score >= 12 ? '順風' : (score <= -12 ? '逆風' : '盤整');
+      const spotScore = Math.round(clamp(
+        clamp(Number(tx.changePct || 0) * 15, -40, 40) +
+        clamp(Number(inst.total || 0) * 0.08, -35, 35) +
+        (advR - 0.5) * 50,
+        -100, 100
+      ));
+      const spotRegime = spotScore >= 15 ? '偏多' : (spotScore <= -15 ? '偏空' : '震盪');
+
+      return {
+        score,
+        regime,
+        spotScore,
+        spotRegime,
+        leadSource,
+        breakdown: [
+          { key: 'lead', label: leadLabel, score: Math.round(leadScore * 10) / 10, detail: leadDetail },
+          { key: 'fut', label: '外資期貨', score: Math.round(futScore * 10) / 10, detail: `日變 ${fmtIntSign(oiDiff)} / 均差 ${fmtIntSign(fOi - oiMa10)}` },
+          { key: 'retail', label: '散戶反向', score: Math.round(retailScore * 10) / 10, detail: `加權多空比 ${fmtSign(avgRet, 1)}%` },
+          { key: 'pcr', label: 'PCR 乖離', score: Math.round(pcrScore * 10) / 10, detail: pcrDetail },
+          { key: 'flow', label: '現貨結構', score: Math.round(flowScore * 10) / 10, detail: `法人 ${fmtSign(inst.total, 0)}億 / 漲 ${(advR * 100).toFixed(0)}%` },
+        ],
+      };
+    }
+
     function renderDay(dateStr) {
       currentDay = DB.history[dateStr];
       if (!currentDay) return;
@@ -1063,16 +1177,46 @@
       document.getElementById('foreignRankDataDate').textContent = stocksMmDd;
       document.getElementById('trustRankDataDate').textContent = stocksMmDd;
 
-      const score = currentDay.score || 0;
+      const tm = resolveThermometer(currentDay);
+      const score = tm.score;
       const regimeEl = document.getElementById('regimeLabel');
       const scoreEl = document.getElementById('scoreValue');
-      regimeEl.textContent = currentDay.regime;
+      regimeEl.textContent = tm.regime;
       scoreEl.textContent = (score > 0 ? '+' : '') + score;
-      const cls = score >= 10 ? 'tw-up' : (score <= -10 ? 'tw-down' : 'text-amber-300');
+      const cls = score >= 12 ? 'tw-up' : (score <= -12 ? 'tw-down' : 'text-amber-300');
       regimeEl.className = 'text-2xl sm:text-3xl font-bold ' + cls;
       scoreEl.className = 'text-2xl sm:text-3xl font-extrabold tabular-nums ' + cls;
       const pctPos = Math.max(2, Math.min(98, ((score + 100) / 200) * 100));
       document.getElementById('scorePointer').style.left = pctPos + '%';
+
+      const srcBadge = document.getElementById('leadSourceBadge');
+      if (srcBadge) {
+        if (tm.leadSource === 'night') {
+          srcBadge.textContent = '已含盤後夜盤';
+          srcBadge.className = 'text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-400/30';
+        } else if (tm.leadSource === 'adr') {
+          srcBadge.textContent = '夜盤未收 · 暫依 ADR';
+          srcBadge.className = 'text-[10px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-400/30';
+        } else {
+          srcBadge.textContent = '暫依期現價差';
+          srcBadge.className = 'text-[10px] px-2 py-0.5 rounded-full bg-white/10 text-gray-300 border border-white/15';
+        }
+      }
+
+      const spotBadge = document.getElementById('spotStructureBadge');
+      if (spotBadge) {
+        const sCls = tm.spotScore >= 15 ? 'tw-up' : (tm.spotScore <= -15 ? 'tw-down' : 'text-amber-300');
+        spotBadge.innerHTML = `今日收盤體質：<span class="${sCls} font-semibold">${escapeHtml(tm.spotRegime)} ${tm.spotScore > 0 ? '+' : ''}${tm.spotScore}</span>`;
+      }
+
+      const bdRow = document.getElementById('scoreBreakdownRow');
+      if (bdRow) {
+        bdRow.innerHTML = '<span class="text-gray-500 mr-0.5">因子貢獻：</span>' + (tm.breakdown || []).map(item => {
+          const val = Number(item.score || 0);
+          const vCls = val > 0 ? 'tw-up' : (val < 0 ? 'tw-down' : 'text-gray-400');
+          return `<span title="${escapeHtml(item.detail || '')}" class="px-2 py-0.5 rounded bg-[#0B0F19] border border-white/10 text-gray-300 cursor-help">${escapeHtml(item.label)} <strong class="${vCls}">${val > 0 ? '+' : ''}${val.toFixed(1)}</strong></span>`;
+        }).join('');
+      }
 
       const tx = currentDay.taiex;
       document.getElementById('taiexClose').textContent = tx.close.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });

@@ -1966,21 +1966,20 @@ def build_tomorrow_brief(
     top_foreign_sell=None,
     top_trust_buy=None,
     top_trust_sell=None,
+    prev_history=None,
 ):
     """
-    依據當日大盤量價、三大法人、期貨日夜盤、散戶多空比、強弱類股、法人買賣超個股與融資變化，
-    每日動態生成不重複的「明日注意事項」完整解析。
+    依據領先籌碼（盤後夜盤/ADR、外資期貨變化與均線乖離、散戶反向多空比、選擇權 PCR 相對乖離）
+    搭配當日現貨結構（法人與漲跌家數），計算「明日風向溫度計」與「今日盤勢體質」。
     """
     top_foreign_buy = top_foreign_buy or []
     top_foreign_sell = top_foreign_sell or []
     top_trust_buy = top_trust_buy or []
     top_trust_sell = top_trust_sell or []
+    prev_history = prev_history or {}
 
-    score = 0.0
-    score += max(-25.0, min(25.0, taiex["changePct"] * 12.0))
-    score += max(-30.0, min(30.0, inst["total"] * 0.10))
-    score += max(-12.0, min(12.0, futures["foreignTxDiff"] / 500.0))
-    score += max(-8.0, min(8.0, (futures["foreignTxOI"] + 60000) / 5000.0))
+    def _clamp(v, lo, hi):
+        return max(lo, min(hi, float(v)))
 
     has_tx_night = futures.get("txNightClose", 0) > 0
     has_tmf_night = futures.get("tmfNightClose", 0) > 0
@@ -2001,29 +2000,107 @@ def build_tomorrow_brief(
         night_prod = "台指期夜盤"
 
     is_prior_night = (night_date <= date_str) if night_date else bool(futures.get("txNightIsPriorSession", False))
-
     tsm = next((g for g in global_markets if g.get("symbol") == "TSM"), None)
-    if (has_tx_night or has_tmf_night) and not is_prior_night:
-        score += max(-15.0, min(15.0, night_pct_val * 12.0))
-    elif tsm:
-        score += max(-12.0, min(12.0, tsm.get("changePct", 0.0) * 5.0))
+    basis = round(futures["txClose"] - taiex["close"], 1) if futures.get("txClose", 0) > 0 else 0.0
+    basis_pct = (basis / taiex["close"] * 100.0) if taiex.get("close", 0) > 0 else 0.0
 
+    # 1. 領先動能 (±40)：優先採盤後最新夜盤；尚未收盤則以台積電 ADR + 期現貨價差估算
+    if (has_tx_night or has_tmf_night) and not is_prior_night:
+        lead_score = _clamp(night_pct_val * 22.0, -40.0, 40.0)
+        lead_source = "night"
+        lead_label = "盤後夜盤"
+        lead_detail = f"{night_chg:+d} 點 ({night_pct_val:+.2f}%)"
+    elif tsm:
+        tsm_pct = parse_float(tsm.get("changePct", 0.0))
+        lead_score = _clamp(tsm_pct * 8.0, -28.0, 28.0) + _clamp(basis_pct * 15.0, -12.0, 12.0)
+        lead_source = "adr"
+        lead_label = "ADR/價差"
+        lead_detail = f"TSM {tsm_pct:+.2f}% / 價差 {basis:+.0f}"
+    else:
+        lead_score = _clamp(basis_pct * 20.0, -20.0, 20.0)
+        lead_source = "basis"
+        lead_label = "期現價差"
+        lead_detail = f"{basis:+.0f} 點 ({basis_pct:+.2f}%)"
+
+    # 2. 外資期貨籌碼 (±25)：單日增減 (±15) + 相對近 10 日均線乖離 (±10，避免結構性淨空單永久偏空)
+    oi_delta_raw = int(futures.get("foreignTxDiff", 0))
+    f_diff_score = _clamp(oi_delta_raw / 350.0, -15.0, 15.0)
+    oi_hist = [
+        parse_float(m.get("foreignTxOI"))
+        for m in macro_series
+        if m.get("date", "") <= date_str and parse_float(m.get("foreignTxOI")) != 0
+    ][-10:]
+    curr_f_oi = parse_float(futures.get("foreignTxOI"))
+    oi_ma10 = (sum(oi_hist) / len(oi_hist)) if oi_hist else curr_f_oi
+    f_ma_score = _clamp((curr_f_oi - oi_ma10) / 1000.0, -10.0, 10.0)
+    fut_score = f_diff_score + f_ma_score
+
+    # 3. 散戶反向指標 (±10)：溫和逆向思考，避免多頭市場永久扣分
+    r_mtx = parse_float(futures.get("retailMtxRatio", 0.0))
+    r_tmf = parse_float(futures.get("retailTmfRatio", 0.0))
+    if r_mtx != 0.0 and r_tmf != 0.0:
+        avg_retail = r_mtx * 0.6 + r_tmf * 0.4
+    else:
+        avg_retail = r_mtx if r_mtx != 0.0 else r_tmf
+    retail_score = _clamp(-avg_retail * 0.25, -10.0, 10.0)
+
+    # 4. 選擇權 PCR 相對近 5 日非結算日均值乖離 (±8)，結算日歸 0
+    pcr_curr = parse_float(futures.get("pcrRatio", 0.0))
+    if futures.get("isSettlementDay"):
+        pcr_score = 0.0
+        pcr_detail = f"{pcr_curr:.1f}% (結算日中立)"
+    else:
+        prior_pcrs = []
+        for pd in sorted(k for k in prev_history.keys() if k < date_str)[-7:]:
+            pf = (prev_history.get(pd) or {}).get("futures") or {}
+            if not pf.get("isSettlementDay") and parse_float(pf.get("pcrRatio")) > 0:
+                prior_pcrs.append(parse_float(pf.get("pcrRatio")))
+        prior_pcrs = prior_pcrs[-5:]
+        pcr_ma5 = (sum(prior_pcrs) / len(prior_pcrs)) if prior_pcrs else pcr_curr
+        pcr_score = _clamp((pcr_curr - pcr_ma5) * 0.35, -8.0, 8.0) if pcr_curr > 0 else 0.0
+        pcr_detail = f"{pcr_curr:.1f}% (均 {pcr_ma5:.1f}%)"
+
+    # 5. 當日現貨結構輔助確認 (±17)：三大法人 (±10) + 漲跌家數比 (±7)
     total_b = (breadth["adv"] + breadth["dec"]) or 1
     adv_ratio = breadth["adv"] / total_b
-    score += (adv_ratio - 0.5) * 20.0
+    inst_score = _clamp(inst["total"] * 0.03, -10.0, 10.0)
+    breadth_score = (adv_ratio - 0.5) * 14.0
+    spot_flow_score = inst_score + breadth_score
 
-    final_score = int(round(max(-100, min(100, score))))
-    if final_score >= 10:
+    raw_score = lead_score + fut_score + retail_score + pcr_score + spot_flow_score
+    final_score = int(round(_clamp(raw_score, -100.0, 100.0)))
+    if final_score >= 12:
         regime = "順風"
-    elif final_score <= -10:
+    elif final_score <= -12:
         regime = "逆風"
     else:
         regime = "盤整"
 
+    # 同步計算「今日收盤體質」（同步指標，僅供對照）
+    spot_raw = (
+        _clamp(taiex["changePct"] * 15.0, -40.0, 40.0)
+        + _clamp(inst["total"] * 0.08, -35.0, 35.0)
+        + (adv_ratio - 0.5) * 50.0
+    )
+    spot_score = int(round(_clamp(spot_raw, -100.0, 100.0)))
+    if spot_score >= 15:
+        spot_regime = "偏多"
+    elif spot_score <= -15:
+        spot_regime = "偏空"
+    else:
+        spot_regime = "震盪"
+
+    score_breakdown = [
+        {"key": "lead", "label": lead_label, "score": round(lead_score, 1), "detail": lead_detail},
+        {"key": "fut", "label": "外資期貨", "score": round(fut_score, 1), "detail": f"日變 {oi_delta_raw:+d} / 均差 {curr_f_oi - oi_ma10:+.0f}"},
+        {"key": "retail", "label": "散戶反向", "score": round(retail_score, 1), "detail": f"加權多空比 {avg_retail:+.1f}%"},
+        {"key": "pcr", "label": "PCR 乖離", "score": round(pcr_score, 1), "detail": pcr_detail},
+        {"key": "flow", "label": "現貨結構", "score": round(spot_flow_score, 1), "detail": f"法人 {inst['total']:+.0f}億 / 漲 {adv_ratio*100:.0f}%"},
+    ]
+
     mmdd = date_str[5:].replace("-", "/")
     chg_pts = taiex.get("change", 0.0)
     turnover = taiex.get("turnoverYi", 0.0)
-    basis = round(futures["txClose"] - taiex["close"], 1) if futures.get("txClose", 0) > 0 else 0.0
 
     day_desc = f"加權{'收漲' if chg_pts >= 0 else '收跌'} {abs(chg_pts):.0f} 點（成交值 {turnover:,.0f} 億元）"
 
@@ -2128,6 +2205,14 @@ def build_tomorrow_brief(
                 "pcrSummary": pcr_summary_text,
             },
             "breadth": breadth,
+            "thermometer": {
+                "tomorrowScore": final_score,
+                "tomorrowRegime": regime,
+                "leadSource": lead_source,
+                "todaySpotScore": spot_score,
+                "todaySpotRegime": spot_regime,
+                "breakdown": score_breakdown,
+            },
             "dataProvenance": {
                 "spotAndInstDate": date_str,
                 "futuresDayDate": futures.get("dayDate") or date_str,
@@ -2202,6 +2287,10 @@ def build_tomorrow_brief(
         "dateShort": mmdd,
         "score": final_score,
         "regime": regime,
+        "spotScore": spot_score,
+        "spotRegime": spot_regime,
+        "leadSource": lead_source,
+        "scoreBreakdown": score_breakdown,
         "tacticalHint": tactical_hint,
         "prevDateShort": prev_date_short,
         "oiDiff": oi_delta,
@@ -2307,6 +2396,7 @@ def main():
     top_trust_sell = sorted(liquid_stocks, key=lambda x: x["trustNet"])[:8]
 
     macro_series = ensure_30d_macro_series(db, date_str, margin, futures, foreign_tx_oi_by_date)
+    history = db.get("history", {})
     score, regime, ai_summary, tomorrow_brief = build_tomorrow_brief(
         date_str,
         parsed["taiex"],
@@ -2321,9 +2411,8 @@ def main():
         top_foreign_sell=top_foreign_sell,
         top_trust_buy=top_trust_buy,
         top_trust_sell=top_trust_sell,
+        prev_history=history,
     )
-
-    history = db.get("history", {})
 
     block_dates = {
         "taiex": parsed.get("taiex", {}).get("date") or date_str,
@@ -2341,6 +2430,10 @@ def main():
         "blockDates": block_dates,
         "score": score,
         "regime": regime,
+        "spotScore": tomorrow_brief.get("spotScore", 0),
+        "spotRegime": tomorrow_brief.get("spotRegime", "震盪"),
+        "leadSource": tomorrow_brief.get("leadSource", "night"),
+        "scoreBreakdown": tomorrow_brief.get("scoreBreakdown", []),
         "aiSummary": ai_summary,
         "tomorrowBrief": tomorrow_brief,
         "taiex": parsed["taiex"],
